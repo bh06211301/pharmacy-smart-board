@@ -145,8 +145,13 @@ assert(
 );
 assert(html.includes('fv2VoiceEntry_'), 'field-v2.html 裡有 fv2VoiceEntry_ 函式');
 assert(html.includes('fv2VoiceLocateAndSuggest_'), 'field-v2.html 裡有 fv2VoiceLocateAndSuggest_ 函式');
-assert(html.includes("fv2LoadAll().then(() => { if (VOICE_ENTRY) fv2VoiceEntry_(); }).catch(() => {});"),
-  'field-v2.html 裡初始化流程是等 fv2LoadAll() resolve 後才判斷 VOICE_ENTRY（不是同步區塊決定）');
+// 2026-11-29（分支4）：原本是單行字面比對，店端效期獨立畫面的 ?shelf=1 捷徑加了第二個
+// if 判斷進同一個 .then() callback 後不再是單行——改用正規表達式驗證同一個不變量（VOICE_ENTRY
+// 判斷包在 fv2LoadAll().then(...).catch(...) 裡面，不是同步區塊決定），不要求完全同一行。
+assert(
+  /fv2LoadAll\(\)\.then\(\(\) => \{[\s\S]*?if \(VOICE_ENTRY\) fv2VoiceEntry_\(\);[\s\S]*?\}\)\.catch\(\(\) => \{\}\);/.test(html),
+  'field-v2.html 裡初始化流程是等 fv2LoadAll() resolve 後才判斷 VOICE_ENTRY（不是同步區塊決定）'
+);
 assert(html.includes('id="voice-suggest-card"'), 'field-v2.html 裡有定位建議確認卡片的 DOM');
 const micBtnMatches = [...html.matchAll(/<button class="mic-btn">🎙<\/button><span class="stop-sub">按住說話，自動轉文字<\/span>/g)];
 assert(micBtnMatches.length === 2, '麥克風按鈕的兩處標記維持原樣（文案/屬性都沒被改動）');

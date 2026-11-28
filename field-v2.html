@@ -170,6 +170,11 @@
   .summary-num { font-size: var(--sr-text-2xl); font-weight: var(--sr-weight-bold); }
   .summary-label { font-size: var(--sr-text-xs); color: var(--sr-ink-2); }
   .dad-note { background: var(--sr-billing-tint); border-radius: var(--sr-radius-md); padding: var(--sr-space-5); font-size: var(--sr-text-sm); }
+  /* 店端效期（分支4）：產品縮圖容器固定大小，圖片 loading="lazy" 延遲載入，載入前/失敗都
+     顯示 emoji 佔位，不會讓清單版面跳動（跟 inventory.html 的做法同精神，這裡改用原生
+     lazy-load 不用 JS 逐筆判斷可視範圍）。 */
+  .shelf-photo-wrap { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex-shrink: 0; font-size: 18px; }
+  .shelf-photo-img { width: 32px; height: 32px; object-fit: contain; border-radius: var(--sr-radius-sm); flex-shrink: 0; }
   .sheet-backdrop {
     position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: flex-end; justify-content: center;
   }
@@ -319,6 +324,63 @@
     </div>
   </section>
 
+  <!-- ============ 店端效期（分支4：獨立畫面） ============ -->
+  <section class="screen" data-screen="shelf-expiry">
+    <div class="topbar">
+      <button class="inline-link" id="shelf-expiry-back">← 返回</button>
+      <div class="topbar-title" id="shelf-expiry-title" style="margin-top:6px">店端效期</div>
+    </div>
+    <div class="body-scroll">
+      <div class="stop-sub" id="shelf-expiry-mode-note"></div>
+      <details class="card fixed-info" id="shelf-expiry-existing-wrap" hidden>
+        <summary class="section-label">目前效期記錄（<span id="shelf-expiry-existing-count">0</span>）</summary>
+        <div id="shelf-expiry-existing-list" style="display:flex;flex-direction:column;gap:var(--sr-space-3);margin-top:var(--sr-space-3)"></div>
+      </details>
+
+      <div class="card" style="display:flex;flex-direction:column;gap:var(--sr-space-4)">
+        <div>
+          <div class="section-label">產品</div>
+          <input type="text" id="shelf-expiry-product-search" placeholder="搜尋產品名稱／特徵…（叫過的產品排前面）">
+          <div id="shelf-expiry-product-list" style="display:flex;flex-direction:column;gap:var(--sr-space-2);margin-top:var(--sr-space-2);max-height:220px;overflow-y:auto"></div>
+          <div class="stop-sub" id="shelf-expiry-selected-product" hidden></div>
+        </div>
+
+        <div id="shelf-expiry-bank-wrap" hidden>
+          <div class="section-label">從效期庫挑批次</div>
+          <div id="shelf-expiry-bank-list" style="display:flex;flex-direction:column;gap:var(--sr-space-2);margin-top:var(--sr-space-2)"></div>
+          <details class="fixed-info" id="shelf-expiry-bank-expired-wrap" hidden style="margin-top:var(--sr-space-2)">
+            <summary class="stop-sub">已過期批次（<span id="shelf-expiry-bank-expired-count">0</span>）</summary>
+            <div id="shelf-expiry-bank-expired-list" style="display:flex;flex-direction:column;gap:var(--sr-space-2);margin-top:var(--sr-space-2)"></div>
+          </details>
+        </div>
+
+        <div>
+          <div class="section-label">效期年月</div>
+          <input type="text" id="shelf-expiry-yearmonth" placeholder="例如 28/05 或 2805" inputmode="numeric">
+          <div class="stop-sub" id="shelf-expiry-yearmonth-confirm"></div>
+        </div>
+        <div>
+          <div class="section-label">來源</div>
+          <div class="chip-group" data-single="true" id="shelf-expiry-source-chips">
+            <span class="chip selected" data-value="實看">實看（本次親眼看到實體）</span>
+            <span class="chip" data-value="手動指定">手動指定</span>
+          </div>
+        </div>
+        <label class="choice"><input type="checkbox" id="shelf-expiry-outofstock"><div>這是庫外存貨（不在店內產品庫）</div></label>
+        <div>
+          <div class="section-label">備註</div>
+          <input type="text" id="shelf-expiry-note" placeholder="選填">
+        </div>
+        <button class="btn primary" id="shelf-expiry-submit" disabled>記一筆效期</button>
+      </div>
+
+      <details class="fixed-info" id="shelf-expiry-bank-issues-wrap" hidden>
+        <summary class="stop-sub">效期庫資料待整理（<span id="shelf-expiry-bank-issues-count">0</span> 筆，不會出現在上面的批次清單）</summary>
+        <div id="shelf-expiry-bank-issues-list" style="display:flex;flex-direction:column;gap:var(--sr-space-2);margin-top:var(--sr-space-2)"></div>
+      </details>
+    </div>
+  </section>
+
   <!-- ============ 3. 記錄拜訪（正式客戶） ============ -->
   <section class="screen" data-screen="3-record-customer">
     <div class="topbar">
@@ -329,6 +391,7 @@
       <div id="record-customer-already-done-note" class="dad-note" hidden>這家今天已完成，這次會新增一筆</div>
       <div id="record-customer-not-today-note" class="dad-note" hidden>這家不在今日行程，只會新增拜訪紀錄</div>
       <div id="record-customer-contact"></div>
+      <button class="btn" id="record-customer-shelf-expiry-btn" hidden>📦 店端效期</button>
       <div class="section-label">拜訪類型</div>
       <div id="record-customer-type-chips" class="chip-group" data-single="true">
         <span class="chip" data-value="送貨">送貨</span>
@@ -359,43 +422,6 @@
       <label class="choice"><input type="checkbox" id="record-customer-followup-checkbox"><div>同時建立待追蹤（下次經過）</div></label>
 
       <div id="record-customer-dad-note" class="dad-note" hidden></div>
-
-      <!-- ============ 店端效期（分支3 輸入介面） ============ -->
-      <div id="shelf-expiry-block" hidden style="display:flex;flex-direction:column;gap:var(--sr-space-4)">
-        <div class="section-label" style="margin-top:var(--sr-space-4)">店端效期</div>
-        <details class="card fixed-info" id="shelf-expiry-existing-wrap" hidden>
-          <summary class="section-label">目前效期記錄（<span id="shelf-expiry-existing-count">0</span>）</summary>
-          <div id="shelf-expiry-existing-list" style="display:flex;flex-direction:column;gap:var(--sr-space-3);margin-top:var(--sr-space-3)"></div>
-        </details>
-
-        <div class="card" style="display:flex;flex-direction:column;gap:var(--sr-space-4)">
-          <div>
-            <div class="section-label">產品</div>
-            <input type="text" id="shelf-expiry-product-search" placeholder="搜尋產品名稱…（叫過的產品排前面）">
-            <div id="shelf-expiry-product-list" style="display:flex;flex-direction:column;gap:var(--sr-space-2);margin-top:var(--sr-space-2);max-height:160px;overflow-y:auto"></div>
-            <div class="stop-sub" id="shelf-expiry-selected-product" hidden></div>
-          </div>
-          <div>
-            <div class="section-label">效期年月</div>
-            <input type="text" id="shelf-expiry-yearmonth" placeholder="例如 28/05 或 2805" inputmode="numeric">
-            <div class="stop-sub" id="shelf-expiry-yearmonth-confirm"></div>
-          </div>
-          <div>
-            <div class="section-label">來源</div>
-            <div class="chip-group" data-single="true" id="shelf-expiry-source-chips">
-              <span class="chip selected" data-value="實看">實看（本次親眼看到實體）</span>
-              <span class="chip" data-value="手動指定">手動指定</span>
-            </div>
-          </div>
-          <label class="choice"><input type="checkbox" id="shelf-expiry-outofstock"><div>這是庫外存貨（不在店內產品庫）</div></label>
-          <div>
-            <div class="section-label">備註</div>
-            <input type="text" id="shelf-expiry-note" placeholder="選填">
-          </div>
-          <div class="stop-sub" id="shelf-expiry-mode-note"></div>
-          <button class="btn primary" id="shelf-expiry-submit" disabled>記一筆效期</button>
-        </div>
-      </div>
     </div>
     <div class="bottombar">
       <button class="btn primary lg" id="record-customer-save">儲存並回首頁</button>
@@ -516,9 +542,10 @@
 
 <script>
 // ============ 純前端畫面切換，不呼叫任何 API、不讀寫任何試算表/GAS/Worker ============
-const SCREENS = ['1-home', '1a-add-stop', '1b-record-other', '2-arrive', '3-record-customer', '3b-record-newstore', '4-skip', '4a-nearby', '5-finish'];
+const SCREENS = ['1-home', '1a-add-stop', '1b-record-other', '2-arrive', 'shelf-expiry', '3-record-customer', '3b-record-newstore', '4-skip', '4a-nearby', '5-finish'];
 const SCREEN_LABELS = {
   '1-home': '1 首頁', '1a-add-stop': '1a 加一站', '1b-record-other': '1b 記錄其他店家', '2-arrive': '2 到店',
+  'shelf-expiry': '店端效期',
   '3-record-customer': '3 記錄-客戶', '3b-record-newstore': '3b 記錄-新店',
   '4-skip': '4 跳過', '4a-nearby': '4a 補一家', '5-finish': '5 收工',
 };
@@ -1405,6 +1432,12 @@ function fv2RecordStoreLocation_(key, btn) {
     { enableHighAccuracy: true, timeout: 15000 }
   );
 }
+// 「📦 店端效期」——到店頁跟記錄拜訪頁共用這個委派，點了就進獨立的店端效期畫面（分支4）。
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-open-shelf-expiry]');
+  if (!btn) return;
+  fv2OpenShelfExpiry_(btn.dataset.openShelfExpiry);
+});
 
 function escapeHtml_(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1507,6 +1540,7 @@ async function fv2RenderArrive(storeId) {
         <div class="store-meta" style="margin-top:var(--sr-space-3)">${t ? fv2VisitStatusText_(t) : (detail.excludeReason || '不列入分級')}</div>
         ${detail.phone ? `<button class="btn" style="margin-top:var(--sr-space-4)" onclick="location.href='tel:${escapeHtml_(detail.phone)}'">📞 打電話</button>` : ''}
         ${fv2StoreMeta_(storeId).ph ? `<button class="btn" style="margin-top:var(--sr-space-2)" data-record-location="${escapeHtml_(storeId)}">📍 記錄這家位置</button>` : ''}
+        ${fv2StoreMeta_(storeId).ph ? `<button class="btn" style="margin-top:var(--sr-space-2)" data-open-shelf-expiry="${escapeHtml_(storeId)}">📦 店端效期</button>` : ''}
       </div>
       ${fv2FixedInfoCardHtml_(detail)}
       <div class="card">
@@ -1528,6 +1562,7 @@ async function fv2RenderArrive(storeId) {
   }
 }
 document.getElementById('arrive-record-btn').addEventListener('click', () => fv2DoRecord_(FV2.currentStoreId));
+document.getElementById('record-customer-shelf-expiry-btn').addEventListener('click', () => fv2OpenShelfExpiry_(FV2.currentStoreId));
 
 // ---- 3. 記錄拜訪（正式客戶） ----
 // 2026-11-18：「重試標記完成」共用狀態——正式客戶/新案開發兩個記錄畫面同一時間只會有一個在前景，
@@ -1572,16 +1607,19 @@ function fv2ResetRecordCustomerFields_() {
   fv2ResetAiTagHints_(); // 換店/重設畫面：取消進行中的 AI 請求、歸零次數計數
   fv2RenderTagHints_('record-customer-tags', []); // 換店/重進畫面清掉上一家店殘留的建議樣式
   fv2CurrentVisitId_ = genRequestId_();
-  fv2ShelfExpiryResetAll_();
 }
 
 // ============================================================
-// 店端效期輸入介面（分支3）。讀：GET /inventory-candidates（這家店買過的產品，含編號+名稱，
-// 已排除停售）＋ GET /product-catalog（全部產品，給「庫外新品」場景用，見 worker.js）＋
-// GET /shelf-expiry（這家店目前的效期記錄）。寫：POST /shelf-expiry（action:'addShelfExpiry'，
-// Worker 代填 token，前端永遠看不到密鑰）。
+// 店端效期（分支4：獨立畫面）。讀：GET /inventory-candidates（這家店買過的產品，含編號+名稱+
+// 包裝特徵）＋ GET /product-catalog（全部產品，給「庫外新品」場景用，見 worker.js）＋
+// GET /shelf-expiry（這家店目前的效期記錄）＋ GET /expiry-bank（產品效期庫批次，唯讀，見
+// worker.js，走 export CSV 讀取）。寫：POST /shelf-expiry（action:'addShelfExpiry'，Worker
+// 代填 token，前端永遠看不到密鑰）。資料「打開畫面才載入」，不在到店/記錄拜訪畫面載入時發請求。
 // ============================================================
 let fv2ShelfExpiryLastStoreId_ = null;
+let fv2ShelfExpiryReturnScreen_ = '1-home'; // 進畫面前所在的畫面，返回時回去那裡
+let fv2ShelfExpiryBank_ = []; // 效期庫批次（跨店共用，只抓一次，見 fv2RenderShelfExpiry_）
+let fv2ShelfExpirySelectedExpiryKey_ = ''; // 從效期庫挑的那一筆的效期ID，隨 payload 送出；手動改年月就清空
 let fv2ShelfExpiryProductCatalog_ = null; // 全部產品快取（跨店共用，不用每家店重新抓一次）
 let fv2ShelfExpiryStoreProducts_ = []; // 這家店買過的產品 [{productId, productName}]
 let fv2ShelfExpiryExisting_ = []; // 這家店目前的效期記錄（原始列，GET /shelf-expiry 回來的）
@@ -1633,10 +1671,11 @@ function fv2PickCurrentShelfExpiryRecords_(records) {
 function fv2EnsureIdempotentId_(currentId, generator) { return currentId || generator(); }
 
 // ---- 組送出 payload（純函式，跟測試共用） ----
-function fv2ShelfExpiryPayload_({ recordId, storeId, productId, expiryYearMonth, source, outOfStock, note, recordDate, sheetName }) {
+function fv2ShelfExpiryPayload_({ recordId, storeId, productId, expiryYearMonth, source, outOfStock, note, recordDate, sheetName, expiryKey }) {
   return {
     recordId, storeId, productId, expiryYearMonth, source,
     outOfStock: !!outOfStock, note: note || '', recordDate, sheetName,
+    expiryKey: expiryKey || '',
   };
 }
 
@@ -1648,6 +1687,7 @@ function fv2ShelfExpiryResetAll_() {
   document.getElementById('shelf-expiry-existing-list').innerHTML = '';
   document.getElementById('shelf-expiry-existing-wrap').hidden = true;
   document.getElementById('shelf-expiry-product-list').innerHTML = '';
+  document.getElementById('shelf-expiry-bank-issues-wrap').hidden = true;
   fv2ShelfExpiryResetEntryFields_(true);
 }
 // 送出成功後的重置：保留已選的產品（同店連續記多個產品時，常常是同一個產品連續記幾次效期，
@@ -1658,6 +1698,7 @@ function fv2ShelfExpiryResetEntryFields_(clearProduct) {
     fv2ShelfExpirySelectedProductId_ = null;
     fv2ShelfExpirySelectedProductName_ = '';
     document.getElementById('shelf-expiry-selected-product').hidden = true;
+    document.getElementById('shelf-expiry-bank-wrap').hidden = true;
   }
   document.getElementById('shelf-expiry-yearmonth').value = '';
   document.getElementById('shelf-expiry-yearmonth-confirm').textContent = '';
@@ -1665,18 +1706,50 @@ function fv2ShelfExpiryResetEntryFields_(clearProduct) {
   document.querySelectorAll('#shelf-expiry-source-chips .chip').forEach(c => c.classList.toggle('selected', c.dataset.value === '實看'));
   document.getElementById('shelf-expiry-outofstock').checked = false;
   fv2ShelfExpiryRecordId_ = null;
+  fv2ShelfExpirySelectedExpiryKey_ = '';
   fv2ShelfExpiryUpdateSubmitEnabled_();
+}
+
+// 縮圖：一律用產品資料表的縮圖（/product-photo/{產品編號}.jpg，R2 服務，見 worker.js），不用
+// 效期庫的「效期照片」欄——那是 AppSheet 內部相對路徑，不能直接載入（分支4調查第2點結論）。
+// loading="lazy" 讓瀏覽器只在捲到視窗內才真的發請求；載入前用 emoji 佔位，失敗就移除 img
+// 讓佔位留著，不佔版面跳動（圖片容器固定大小）。
+function fv2ProductPhotoHtml_(productId) {
+  const src = `${WORKER}/product-photo/${encodeURIComponent(productId)}.jpg`;
+  return `<span class="shelf-photo-wrap"><span class="shelf-photo-ph">💊</span>` +
+    `<img class="shelf-photo-img" loading="lazy" src="${escapeHtml_(src)}" hidden ` +
+    `onload="this.previousElementSibling.hidden=true;this.hidden=false" onerror="this.remove()"></span>`;
+}
+// 品名＋特徵：69個SKU裡15組共用品名（例如「諾力維他鈣」有5個不同包裝的SKU），單看品名無法
+// 分辨是哪一罐——「包裝」欄（調查時確認過，不是獨立的「特徵」欄）就是實際用來區分的描述文字
+// （例如「籃底黑人」「單車黃色紅背景」），所以顯示格式固定是「品名（包裝文字）」；包裝跟品名
+// 相同或沒有包裝文字時，只顯示品名，不重複。
+function fv2ProductDisplayLabel_(name, feature) {
+  const n = name || '';
+  const f = (feature || '').trim();
+  return (f && f !== n) ? `${n}（${f}）` : n;
 }
 
 function fv2ShelfExpirySourceLabel_(source) {
   return source === '手動指定' ? '手動指定' : (source === '實看' ? '實看' : (source === '推估' ? '推估' : (source || '—')));
 }
-function fv2ShelfExpiryExistingRowHtml_(r) {
+// 合併「這家店買過的產品」(/inventory-candidates，欄位叫 pack) 跟「全部產品」(/product-catalog，
+// 欄位叫 feature)成同一個索引，查 productId → {productName, feature}，給既有效期記錄清單標註
+// 品名/特徵/縮圖用（GET /shelf-expiry 回來的記錄本身只有 productId，沒有品名）。
+function fv2ShelfExpiryProductIndex_() {
+  const idx = {};
+  (fv2ShelfExpiryProductCatalog_ || []).forEach(p => { idx[p.productId] = { productName: p.productName, feature: p.feature || '' }; });
+  fv2ShelfExpiryStoreProducts_.forEach(p => { idx[p.productId] = { productName: p.productName, feature: p.feature || '' }; }); // 店叫過的優先覆蓋（資料來源更即時）
+  return idx;
+}
+function fv2ShelfExpiryExistingRowHtml_(r, productIndex) {
   const norm = fv2NormalizeExpiryInput_(r.expiryYearMonth); // 只為了拿 displayText，格式本來就是GAS存的合法YY/MM
   const displayYm = norm.ok ? norm.displayText : r.expiryYearMonth;
+  const info = productIndex[r.productId];
+  const label = info ? fv2ProductDisplayLabel_(info.productName, info.feature) : (r.productName || r.productId);
   return `
     <div class="card" data-existing-record='${escapeHtml_(JSON.stringify(r))}'>
-      <div class="store-meta"><b>${escapeHtml_(r.productName || r.productId)}</b></div>
+      <div class="store-meta" style="display:flex;align-items:center;gap:var(--sr-space-3)">${fv2ProductPhotoHtml_(r.productId)}<b>${escapeHtml_(label)}</b></div>
       <div class="store-meta">${escapeHtml_(displayYm)}　<span class="tag">${escapeHtml_(fv2ShelfExpirySourceLabel_(r.source))}</span>${r.outOfStock ? ' <span class="tag warn">庫外</span>' : ''}</div>
       <div class="stop-sub">記錄日期：${escapeHtml_(r.recordDate || '—')}</div>
       <button type="button" class="btn" data-confirm-batch style="margin-top:var(--sr-space-3)">指定目前批次</button>
@@ -1684,39 +1757,105 @@ function fv2ShelfExpiryExistingRowHtml_(r) {
 }
 function fv2RenderShelfExpiryExisting_() {
   const picked = fv2PickCurrentShelfExpiryRecords_(fv2ShelfExpiryExisting_);
+  const productIndex = fv2ShelfExpiryProductIndex_();
   const list = Object.values(picked).sort((a, b) => (a.productName || a.productId).localeCompare(b.productName || b.productId, 'zh-Hant'));
   document.getElementById('shelf-expiry-existing-count').textContent = String(list.length);
   const wrap = document.getElementById('shelf-expiry-existing-wrap');
   wrap.hidden = list.length === 0;
-  document.getElementById('shelf-expiry-existing-list').innerHTML = list.map(fv2ShelfExpiryExistingRowHtml_).join('');
+  document.getElementById('shelf-expiry-existing-list').innerHTML = list.map(r => fv2ShelfExpiryExistingRowHtml_(r, productIndex)).join('');
 }
 
 function fv2ShelfExpiryProductRowHtml_(p, isStoreProduct) {
   return `<label class="choice" data-product-id="${escapeHtml_(p.productId)}">
-    <div>${escapeHtml_(p.productName)}${isStoreProduct ? ' <span class="tag">叫過</span>' : ''}</div>
+    ${fv2ProductPhotoHtml_(p.productId)}
+    <div>${escapeHtml_(fv2ProductDisplayLabel_(p.productName, p.feature))}${isStoreProduct ? ' <span class="tag">叫過</span>' : ''}</div>
   </label>`;
+}
+// 搜尋同時比對品名跟特徵（包裝）文字——使用者常常只記得包裝描述（例如「藍底」），不一定記得
+// 正式品名，兩個都比對才找得到。
+function fv2ShelfExpiryFilterProducts_(all, q) {
+  if (!q) return all;
+  return all.filter(p => (p.productName || '').indexOf(q) >= 0 || (p.feature || '').indexOf(q) >= 0);
 }
 function fv2RenderShelfExpiryProductList_() {
   const q = document.getElementById('shelf-expiry-product-search').value.trim();
   const storeIds = new Set(fv2ShelfExpiryStoreProducts_.map(p => p.productId));
   const rest = (fv2ShelfExpiryProductCatalog_ || []).filter(p => !storeIds.has(p.productId));
   const all = [...fv2ShelfExpiryStoreProducts_.map(p => ({ ...p, isStore: true })), ...rest.map(p => ({ ...p, isStore: false }))];
-  const filtered = q ? all.filter(p => p.productName.indexOf(q) >= 0) : all;
+  const filtered = fv2ShelfExpiryFilterProducts_(all, q);
   const el = document.getElementById('shelf-expiry-product-list');
   el.innerHTML = filtered.slice(0, 30).map(p => fv2ShelfExpiryProductRowHtml_(p, p.isStore)).join('');
   el.querySelectorAll('[data-product-id]').forEach(row => {
     row.addEventListener('click', () => {
       fv2ShelfExpirySelectedProductId_ = row.dataset.productId;
       const p = all.find(x => x.productId === row.dataset.productId);
-      fv2ShelfExpirySelectedProductName_ = p ? p.productName : row.dataset.productId;
+      fv2ShelfExpirySelectedProductName_ = p ? fv2ProductDisplayLabel_(p.productName, p.feature) : row.dataset.productId;
       const selEl = document.getElementById('shelf-expiry-selected-product');
       selEl.hidden = false;
       selEl.textContent = `已選：${fv2ShelfExpirySelectedProductName_}`;
       el.innerHTML = '';
       document.getElementById('shelf-expiry-product-search').value = '';
+      fv2RenderShelfExpiryBankPicker_(row.dataset.productId);
       fv2ShelfExpiryUpdateSubmitEnabled_();
     });
   });
+}
+
+// ---- 效期庫批次挑選（分支4）----
+// 批次：{expiryId, productId, expiryDateIso, expiryYearMonth, batchNo, note, barcode}
+// dataIssue：產品編號空白或不在目前產品清單裡——這種批次沒有可靠的產品關聯，不會出現在
+// 任何「選了產品」之後的清單中，只在畫面下方「效期庫資料待整理」區塊整體列出供人工比對。
+function fv2ClassifyExpiryBankBatch_(batch, validProductIds) {
+  const pid = (batch.productId || '').trim();
+  let dataIssue = null;
+  if (!pid) dataIssue = '產品編號空白';
+  else if (validProductIds && !validProductIds.has(pid)) dataIssue = '產品編號不在產品清單內';
+  return { ...batch, dataIssue };
+}
+function fv2GroupExpiryBankForProduct_(batches, productId, todayIso) {
+  const matched = (batches || []).filter(b => !b.dataIssue && b.productId === productId);
+  const valid = matched.filter(b => !b.expiryDateIso || b.expiryDateIso >= todayIso)
+    .sort((a, b) => (a.expiryDateIso || '').localeCompare(b.expiryDateIso || ''));
+  const expired = matched.filter(b => b.expiryDateIso && b.expiryDateIso < todayIso)
+    .sort((a, b) => (b.expiryDateIso || '').localeCompare(a.expiryDateIso || ''));
+  return { valid, expired };
+}
+function fv2ExpiryBankRowHtml_(b) {
+  return `<label class="choice" data-expiry-key="${escapeHtml_(b.expiryId)}" data-year-month="${escapeHtml_(b.expiryYearMonth)}">
+    <div>${escapeHtml_(b.expiryDateIso || b.expiryYearMonth)}${b.batchNo ? '　批號 ' + escapeHtml_(b.batchNo) : ''}${b.note ? '　' + escapeHtml_(b.note) : ''}</div>
+  </label>`;
+}
+function fv2RenderShelfExpiryBankPicker_(productId) {
+  const wrap = document.getElementById('shelf-expiry-bank-wrap');
+  const { valid, expired } = fv2GroupExpiryBankForProduct_(fv2ShelfExpiryBank_, productId, todayStr_());
+  if (!valid.length && !expired.length) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  const listEl = document.getElementById('shelf-expiry-bank-list');
+  listEl.innerHTML = valid.length ? valid.map(fv2ExpiryBankRowHtml_).join('') : '<div class="stop-sub">沒有未過期的批次，可手動輸入年月</div>';
+  const expiredWrap = document.getElementById('shelf-expiry-bank-expired-wrap');
+  expiredWrap.hidden = expired.length === 0;
+  document.getElementById('shelf-expiry-bank-expired-count').textContent = String(expired.length);
+  document.getElementById('shelf-expiry-bank-expired-list').innerHTML = expired.map(fv2ExpiryBankRowHtml_).join('');
+  [listEl, document.getElementById('shelf-expiry-bank-expired-list')].forEach(el => {
+    el.querySelectorAll('[data-expiry-key]').forEach(row => {
+      row.addEventListener('click', () => {
+        el.parentElement.querySelectorAll('.choice').forEach(c => c.classList.remove('selected'));
+        row.classList.add('selected');
+        fv2ShelfExpirySelectedExpiryKey_ = row.dataset.expiryKey;
+        const ymEl = document.getElementById('shelf-expiry-yearmonth');
+        ymEl.value = row.dataset.yearMonth; // 程式設定值，不送 input 事件，直接呼叫下面這行，
+        fv2ShelfExpiryUpdateSubmitEnabled_(); // 避免跟使用者手動輸入時用來清空 expiryKey 的邏輯互相打架
+      });
+    });
+  });
+}
+function fv2RenderShelfExpiryBankIssues_() {
+  const issues = fv2ShelfExpiryBank_.filter(b => b.dataIssue);
+  const wrap = document.getElementById('shelf-expiry-bank-issues-wrap');
+  wrap.hidden = issues.length === 0;
+  document.getElementById('shelf-expiry-bank-issues-count').textContent = String(issues.length);
+  document.getElementById('shelf-expiry-bank-issues-list').innerHTML = issues.map(b => `
+    <div class="stop-sub">${escapeHtml_(b.dataIssue)}　產品編號：${escapeHtml_(b.productId || '（空白）')}　效期：${escapeHtml_(b.expiryDateIso || '—')}</div>`).join('');
 }
 
 function fv2ShelfExpiryUpdateSubmitEnabled_() {
@@ -1745,27 +1884,76 @@ async function fv2RenderShelfExpiry_(storeId) {
     const catalogP = fv2ShelfExpiryProductCatalog_
       ? Promise.resolve(fv2ShelfExpiryProductCatalog_)
       : fetch(`${WORKER}/product-catalog`).then(r => r.json()).then(d => d.products || []);
-    const [candidatesRes, existingRes, catalog] = await Promise.all([
+    // 效期庫批次跨店共用，只抓一次（讀取失敗不擋畫面，前端仍可手動輸入年月，見下方 catch）。
+    const bankP = fv2ShelfExpiryBank_.length
+      ? Promise.resolve(fv2ShelfExpiryBank_)
+      : fetch(`${WORKER}/expiry-bank`).then(r => r.json()).then(d => d.batches || []).catch(() => []);
+    const [candidatesRes, existingRes, catalog, bank] = await Promise.all([
       fetch(`${WORKER}/inventory-candidates?pharmacy=${encodeURIComponent(storeId)}`).then(r => r.json()).catch(() => ({ candidates: [] })),
       fetch(`${WORKER}/shelf-expiry?pharmacy=${encodeURIComponent(storeId)}${IS_TEST_MODE ? '&sheetName=' + encodeURIComponent(fv2ShelfExpirySheetName_()) : ''}`).then(r => r.json()).catch(() => ({ records: [] })),
-      catalogP,
+      catalogP, bankP,
     ]);
     fv2ShelfExpiryProductCatalog_ = catalog;
-    fv2ShelfExpiryStoreProducts_ = (candidatesRes.candidates || []).map(c => ({ productId: c.productId, productName: c.productName }));
+    fv2ShelfExpiryStoreProducts_ = (candidatesRes.candidates || []).map(c => ({ productId: c.productId, productName: c.productName, feature: c.pack || '' }));
     fv2ShelfExpiryExisting_ = existingRes.records || [];
+    const validProductIds = new Set(catalog.map(p => p.productId));
+    fv2ShelfExpiryBank_ = bank.map(b => fv2ClassifyExpiryBankBatch_(b, validProductIds));
   } catch (e) {
-    console.log('[field-v2] 店端效期資料載入失敗（不影響記錄拜訪本身）：', e.message);
+    console.log('[field-v2] 店端效期資料載入失敗（不影響記錄拜訪本身，可改用手動輸入）：', e.message);
   }
   if (fv2ShelfExpiryLastStoreId_ !== storeId) return; // 載入期間使用者已經換店，不要用舊資料覆蓋新畫面
   fv2RenderShelfExpiryExisting_();
   fv2RenderShelfExpiryProductList_();
+  fv2RenderShelfExpiryBankIssues_();
 
   const modeNoteEl = document.getElementById('shelf-expiry-mode-note');
   modeNoteEl.textContent = IS_TEST_MODE ? '目前：測試模式（寫入 店端效期_TEST）' : '目前：正式模式（寫入 店端效期）';
 }
 
+// ---- 獨立畫面的進出（分支4）----
+// 進畫面：記住目前所在畫面（返回時回去那裡，不重新渲染來源畫面，已填的拜訪內容不受影響）；
+// 立刻標示測試/正式模式（不等資料載入，請求前就要看得到，避免誤寫）；資料「打開畫面才載入」，
+// 同一家店在同一次畫面存續期間不重複載入（fv2ShelfExpiryLastStoreId_ 比對）。
+function fv2OpenShelfExpiry_(storeId) {
+  if (!storeId) return;
+  const { ph } = fv2StoreMeta_(storeId);
+  if (!ph) { fv2Toast_('找不到這家店的 Customer_ID，無法記錄店端效期', true); return; }
+  const current = document.querySelector('.screen.active');
+  if (current && current.dataset.screen !== 'shelf-expiry') fv2ShelfExpiryReturnScreen_ = current.dataset.screen;
+  FV2.currentStoreId = storeId;
+  document.getElementById('shelf-expiry-title').textContent = `店端效期 · ${ph.name}`;
+  document.getElementById('shelf-expiry-mode-note').textContent = IS_TEST_MODE ? '目前：測試模式（寫入 店端效期_TEST）' : '目前：正式模式（寫入 店端效期）';
+  showScreen('shelf-expiry');
+  if (storeId !== fv2ShelfExpiryLastStoreId_) fv2RenderShelfExpiry_(storeId);
+}
+document.getElementById('shelf-expiry-back').addEventListener('click', () => showScreen(fv2ShelfExpiryReturnScreen_ || '1-home'));
+
+// ---- ?shelf=1&pharmacy=<店代號> 捷徑入口（分支4）----
+// 只讀參數，不用 innerHTML 塞使用者輸入：pharmacy 值只拿去當 fv2StoreMeta_ 的查表 key，查不到
+// 就是查不到（跟一般查無此店代號一樣的行為），永遠不會被當成 HTML 插入畫面。載入後立刻從網址
+// 移除這兩個參數（跟 fv2VoiceInitText_ 同一套做法），避免重新整理頁面時又觸發一次。
+function fv2ParseShelfShortcut_(search) {
+  const params = new URLSearchParams(search);
+  return { shelf: params.get('shelf') === '1', pharmacy: params.get('pharmacy') || '' };
+}
+const SHELF_SHORTCUT_ = fv2ParseShelfShortcut_(location.search);
+if (SHELF_SHORTCUT_.shelf) {
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('shelf'); url.searchParams.delete('pharmacy');
+    history.replaceState(history.state, '', url.toString());
+  } catch (e) {}
+}
+
 document.getElementById('shelf-expiry-product-search').addEventListener('input', fv2RenderShelfExpiryProductList_);
-document.getElementById('shelf-expiry-yearmonth').addEventListener('input', fv2ShelfExpiryUpdateSubmitEnabled_);
+// 使用者手動打字才會觸發這個瀏覽器原生 'input' 事件（從效期庫挑批次是程式直接設 .value，
+// 不送 input 事件，見 fv2RenderShelfExpiryBankPicker_），所以「清掉已選的效期庫Key」只放在
+// 這裡，不放進 fv2ShelfExpiryUpdateSubmitEnabled_ 本體——那支兩條路徑都會呼叫到，不能在那裡清。
+document.getElementById('shelf-expiry-yearmonth').addEventListener('input', () => {
+  fv2ShelfExpirySelectedExpiryKey_ = '';
+  document.querySelectorAll('#shelf-expiry-bank-list .choice, #shelf-expiry-bank-expired-list .choice').forEach(c => c.classList.remove('selected'));
+  fv2ShelfExpiryUpdateSubmitEnabled_();
+});
 // 來源切換時套用預設庫外旗標（手動指定預設勾、實看預設不勾）——chip 互斥切換本身由全域
 // data-single delegate 處理（見上方「chip 預設多選」那段），這裡只處理切換後的連動效果。
 document.getElementById('shelf-expiry-source-chips').addEventListener('click', (e) => {
@@ -1803,6 +1991,7 @@ document.getElementById('shelf-expiry-submit').addEventListener('click', async (
     outOfStock: document.getElementById('shelf-expiry-outofstock').checked,
     note: document.getElementById('shelf-expiry-note').value.trim(),
     recordDate: todayStr_(), sheetName: fv2ShelfExpirySheetName_(),
+    expiryKey: fv2ShelfExpirySelectedExpiryKey_,
   });
   const result = await fv2ShelfExpirySubmitPayload_(payload, true);
   btn.textContent = '記一筆效期';
@@ -1811,7 +2000,7 @@ document.getElementById('shelf-expiry-submit').addEventListener('click', async (
     fv2ShelfExpiryExisting_.push({
       recordId: payload.recordId, storeId: payload.storeId, productId: payload.productId,
       expiryYearMonth: payload.expiryYearMonth, source: payload.source, recordDate: payload.recordDate,
-      note: payload.note, outOfStock: payload.outOfStock, expiryKey: '',
+      note: payload.note, outOfStock: payload.outOfStock, expiryKey: payload.expiryKey,
       productName: fv2ShelfExpirySelectedProductName_,
     });
     fv2RenderShelfExpiryExisting_();
@@ -1888,15 +2077,10 @@ function fv2RenderRecordCustomer(storeId) {
 
   fv2RenderFollowupActions_(FV2.currentFollowups);
 
-  // 店端效期（分支3）：只有真實客戶（查得到 ph，有 Customer_ID）才顯示——新店候選／手動補記
-  // 的合成 key（manual-...）沒有店家代號，寫效期記錄沒有意義，整塊隱藏不顯示。
-  const shelfBlock = document.getElementById('shelf-expiry-block');
-  if (ph) {
-    shelfBlock.hidden = false;
-    if (storeId !== fv2ShelfExpiryLastStoreId_) fv2RenderShelfExpiry_(storeId); // fire-and-forget，不擋畫面顯示
-  } else {
-    shelfBlock.hidden = true;
-  }
+  // 店端效期（分支4：獨立畫面）：按鈕只在真實客戶（查得到 ph，有 Customer_ID）才顯示——
+  // 新店候選／手動補記的合成 key（manual-...）沒有店家代號，寫效期記錄沒有意義。
+  // 資料「打開畫面才載入」，這裡只切按鈕顯示，不發任何請求。
+  document.getElementById('record-customer-shelf-expiry-btn').hidden = !ph;
 }
 // 下次要記得：文字附在拜訪內容後面一起存檔（使用者核准的規則）
 function fv2AppendNextAction_(content, nextAction) {
@@ -2951,7 +3135,10 @@ function fv2VoiceEntry_() {
 
 showScreen('1-home');
 fv2VoiceInitText_();
-fv2LoadAll().then(() => { if (VOICE_ENTRY) fv2VoiceEntry_(); }).catch(() => {}); // 第一次載入失敗的畫面已經在 fv2LoadAll 內部處理過，這裡只是接住拋出的錯誤避免console噴警告
+fv2LoadAll().then(() => {
+  if (VOICE_ENTRY) fv2VoiceEntry_();
+  if (SHELF_SHORTCUT_.shelf) fv2OpenShelfExpiry_(SHELF_SHORTCUT_.pharmacy);
+}).catch(() => {}); // 第一次載入失敗的畫面已經在 fv2LoadAll 內部處理過，這裡只是接住拋出的錯誤避免console噴警告
 </script>
 </body>
 </html>
