@@ -390,6 +390,11 @@ export default {
         return await handleProductCatalog(env, ctx);
       }
 
+      // ★ 店端效期（分支4）：產品效期庫批次清單，純讀取，不需使用者核准
+      if (path === '/expiry-bank' && request.method === 'GET') {
+        return await handleExpiryBank(env, ctx);
+      }
+
       // ★ 2026-11-20：field-v2「標籤（可複選）」AI 建議（只讀，不寫任何正式資料，見 handleTagSuggest）
       if (path === '/api/tag-suggest') {
         return await handleTagSuggest(request, env, ctx);
@@ -3630,6 +3635,10 @@ async function handleAddShelfExpiry(request, env) {
 // 的「這家店買過的產品」互補——那支只回這家店買過的（且排除停售/已盤點過的），這支回全部產品
 // （含這家店還沒買過的，給「庫外新品」場景挑選用，field-v2 的「這是庫外存貨」勾選框就是對應這種
 // 情境）。純讀取 SHEET_PRODUCT，走 fetchGvizSheet 既有 SWR 快取，不碰任何寫入路徑，不需要核准。
+// 2026-11-29 審查補（分支4）：加 feature（讀「包裝」欄）——69個SKU裡有15組品名重複
+// （例如「諾力維他鈣」5個不同包裝的SKU），「包裝」欄實際上就是用來區分同名產品的描述文字
+// （調查確認過，不是獨立的「特徵」欄），field-v2 的產品選單/效期記錄清單都要顯示「品名＋包裝」
+// 才分得出是哪一罐，不能只看品名。
 async function handleProductCatalog(env, ctx) {
   if (!env.SHEET_PRODUCT) return json({ ok: true, products: [] });
   const { rows, colMap } = await fetchGvizSheet(env.SHEET_PRODUCT, null, env, ctx);
@@ -3637,9 +3646,106 @@ async function handleProductCatalog(env, ctx) {
     .map(row => ({
       productId: String(gvizGet(row, colMap, '產品編號2') || '').trim(),
       productName: String(gvizGet(row, colMap, '產品名稱') || ''),
+      feature: String(gvizGet(row, colMap, '包裝') || ''),
     }))
     .filter(p => p.productId);
   return json({ ok: true, products });
+}
+
+// ============================================================
+// 產品效期庫批次清單（分支4，field-v2 獨立的「店端效期」畫面用）。
+// 2026-11-29：這張表第一次被 pharmacy-smart-board 讀取（之前從未接過，使用者剛把分享權限
+// 改成「知道連結的人可檢視」）。跟 SHEET_ORDER／SHEET_ORDER_MASTER 同一個理由改用
+// export?format=csv 讀取，不用 gviz：這張表跟那兩張一樣是 AppSheet 直接管理的試算表，
+// 欄位型態混雜（效期日期是日期、其他是文字），gviz 用少量樣本推斷型態容易把格式不一致的
+// 儲存格整欄清成 null，跟 order-csv-reader.js 開頭註解描述的風險完全一樣，直接沿用同一套
+// parseExportCsv_／validateCsvHeader_／exportRowsToGvizShape_（已經在 worker.js 頂部 import
+// 過，這裡不用再 import 一次），只是另外定義這張表自己的欄位 schema。
+// gid 假設是 0（這張試算表目前只有「產品效期庫」這一個分頁，跟 ORDER_SHEET_GID_ 同一個
+// 「唯一分頁→gid一定是0」假設，見該常數旁註解）。
+// ============================================================
+const EXPIRY_BANK_SHEET_GID_ = 0;
+const EXPIRY_BANK_COLUMN_TYPES_ = {
+  '效期ID': 'string',
+  '產品編號': 'string',
+  '效期日期': 'date',
+  '批號': 'string',
+  '備註': 'string',
+  '效期照片': 'string',
+  '掃描輸入器': 'string',
+};
+
+// 把「export CSV 原始文字」轉成 {rows, colMap}（跟 fetchGvizSheetRaw_ 同形狀），欄位型態用
+// EXPIRY_BANK_COLUMN_TYPES_ 這份寫死的 schema，不重新推斷。標題列跟 schema 對不上（表結構
+// 變了但這裡沒同步更新）一律視為不可信，整份退回空清單，不挑著信一部分——跟
+// fetchOrderSheetViaCsvOrGviz_ 的保護邏輯同一個理由，差別是這張表沒有 gviz 版本可以退回
+// （從未接過 gviz），讀取失敗就是空清單，前端本來就設計成「讀不到效期庫一樣能手動輸入年月」。
+// 短列（trailing欄位被省略）不需要特別處理：exportRowsToGvizShape_ 內部用 rowArr[i] 存取，
+// 超出陣列長度時 JS 回傳 undefined，exportCellToGvizValue_ 的 `raw ?? ''` 自然把它當空字串，
+// 不會拋錯——跟 order-csv-reader.js 既有邏輯共用、不需要額外補程式碼，見
+// tools/test-shelf-expiry-ui.mjs 的對應測試直接驗證這個既有行為。
+function parseExpiryBankCsv_(text) {
+  if (/accounts\.google\.com|ServiceLogin/.test(text) || /^<!DOCTYPE html|^<html/i.test(text.trim())) {
+    return { ok: false, reason: 'export CSV 回應是登入頁（分頁未開放「知道連結的人可檢視」或gid不對）' };
+  }
+  const table = parseExportCsv_(text);
+  const header = table[0] || [];
+  if (!header.length) return { ok: false, reason: 'export CSV 沒有標題列' };
+  const headerCheck = validateCsvHeader_(header, EXPIRY_BANK_COLUMN_TYPES_);
+  if (!headerCheck.ok) return { ok: false, reason: `CSV標題列跟schema不符，不信任這份資料：${headerCheck.reason}` };
+  const dataRows = table.slice(1).filter(r => !(r.length === 1 && r[0] === ''));
+  const shape = exportRowsToGvizShape_(header, dataRows, EXPIRY_BANK_COLUMN_TYPES_);
+  return { ok: true, rows: shape.rows, colMap: shape.colMap };
+}
+
+async function fetchExpiryBankRaw_(env) {
+  if (!env.SHEET_EXPIRY_BANK) return { rows: [], colMap: {} };
+  try {
+    const url = `https://docs.google.com/spreadsheets/d/${env.SHEET_EXPIRY_BANK}/export?format=csv&gid=${EXPIRY_BANK_SHEET_GID_}`;
+    const res = await fetch(url);
+    const text = await res.text();
+    if (!res.ok) throw new Error(`export CSV HTTP ${res.status}`);
+    const parsed = parseExpiryBankCsv_(text);
+    if (!parsed.ok) throw new Error(parsed.reason);
+    return { rows: parsed.rows, colMap: parsed.colMap };
+  } catch (e) {
+    // 降級行為：讀取失敗（分享權限問題、表結構變動等）回空清單，不拋錯、不中斷畫面——
+    // field-v2 的「從效期庫挑批次」本來就只是手動輸入年月之外的「加速選項」，讀不到時
+    // 使用者仍能正常手動輸入，只是少了挑選功能，不應該讓整個店端效期畫面打不開。
+    console.error(`[expiry-bank] export CSV 讀取失敗：${e.message}`);
+    return { rows: [], colMap: {} };
+  }
+}
+
+async function fetchExpiryBankSheet_(env, ctx) {
+  const entry = await swrFetch_(env, ctx, 'expirybank:csv', () => fetchExpiryBankRaw_(env));
+  return entry.data;
+}
+
+// GET /expiry-bank——純讀取，回全部批次（目前約50餘筆，資料量小，不用依產品篩選再分次拿，
+// 前端自己依選到的產品篩選即可，見 field-v2.html 的 fv2GroupExpiryBankForProduct_）。
+// 不在這裡做「資料待整理」分類（productId是否空白/不在產品清單內）——那需要全部產品清單
+// 才能判斷，前端已經載入 /product-catalog，交給前端的 fv2ClassifyExpiryBankBatch_ 做，
+// 跟 fv2PickCurrentShelfExpiryRecords_（店端效期記錄的「取目前這筆」）同一個「Worker 給原始
+// 資料，業務邏輯在前端」的既有分工慣例，不是本次新發明。
+async function handleExpiryBank(env, ctx) {
+  const { rows, colMap } = await fetchExpiryBankSheet_(env, ctx);
+  const batches = rows
+    .map(row => {
+      const expiryId = String(gvizGet(row, colMap, '效期ID') || '').trim();
+      const expiryDateIso = gvizCellToIsoDate_(gvizGet(row, colMap, '效期日期'));
+      const expiryYearMonth = expiryDateIso ? `${expiryDateIso.slice(2, 4)}/${expiryDateIso.slice(5, 7)}` : '';
+      return {
+        expiryId,
+        productId: String(gvizGet(row, colMap, '產品編號') || '').trim(),
+        expiryDateIso, expiryYearMonth,
+        batchNo: String(gvizGet(row, colMap, '批號') || ''),
+        note: String(gvizGet(row, colMap, '備註') || ''),
+        barcode: String(gvizGet(row, colMap, '掃描輸入器') || ''),
+      };
+    })
+    .filter(b => b.expiryId); // 效期ID是這張表的Key，沒有就不是有效列
+  return json({ ok: true, batches });
 }
 
 // ============================================================

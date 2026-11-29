@@ -37,3 +37,5 @@ SHEET_RETURN_ORDER = "1MtWqkS_xG-6A7gKlYFQQ9VUIXizyE0nTBeDoLfcldJs"
 SHEET_PLANNER      = "1wNrA6kUumbJCBpzHz4LY0X5AlQjW6Q9nGtpfVTn67ZY"
 SHEET_CONTRACT     = "10zWisKoSqiMS1v6hwzy4lzIs4CkkCBhuhetN7_jlsbU"
 SHEET_COLLECTION   = "1OwFVtOtag-DVeS7XB7AYc02xw_hgfPpV81CGzvbThXM"
+# 2026-11-29（分支4）：產品效期庫，第一次被這個 Worker 讀取，走 export CSV（見 handleExpiryBank）
+SHEET_EXPIRY_BANK  = "1bUIveiLTGj1IaJ75Ch9HGAMPM0J3xIhimEQ1noe7v1s"
