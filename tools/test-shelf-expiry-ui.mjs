@@ -13,6 +13,15 @@
 
 import { parseExportCsv_, validateCsvHeader_, exportRowsToGvizShape_ } from '../order-csv-reader.js';
 
+// ---- 複製自 field-v2.html 的 fv2ConfirmStepDecide_／fv2ConfirmBatchHintText_ ----
+// （2026-11-29「指定目前批次」兩段式確認，取代原本的瀏覽器 confirm() 對話框）
+function fv2ConfirmStepDecide_(armedUntil, now) {
+  return !!armedUntil && now < armedUntil;
+}
+function fv2ConfirmBatchHintText_(label, ymText, source) {
+  return `將寫入：${label}　${ymText}　來源：${source}`;
+}
+
 // ---- 複製自 worker.js 的 EXPIRY_BANK_COLUMN_TYPES_／parseExpiryBankCsv_ ----
 const EXPIRY_BANK_COLUMN_TYPES_ = {
   '效期ID': 'string',
@@ -358,6 +367,21 @@ const EXPIRY_BANK_HEADER_ = '效期ID,產品編號,效期日期,批號,備註,�
   const loginPage = parseExpiryBankCsv_('<!DOCTYPE html><html>accounts.google.com ServiceLogin</html>');
   assertEqual('回應是登入頁時判定不可信（分頁權限/gid問題）', loginPage.ok, false);
 }
+
+// ==================== 「指定目前批次」兩段式確認 ====================
+// fv2ConfirmStepDecide_：第一次點擊（沒武裝過）不送出，第二次點擊（時限內）才送出，逾時要
+// 自動復原成「沒武裝」狀態，連點（時限內多次點）不會變成重複送出（第2次就已經走送出分支，
+// 實際 DOM 行為裡送出分支會立刻 disabled 按鈕，純函式這裡只驗證「時限內永遠判定為確認」這個
+// 不受「點了幾次」影響的性質，點擊節流/防重送交給 DOM 層的 disabled 檢查）。
+assertEqual('第一次點擊（armedUntil=0，從未武裝）不是確認步驟', fv2ConfirmStepDecide_(0, 1000), false);
+assertEqual('第一次點擊（armedUntil=undefined）不是確認步驟', fv2ConfirmStepDecide_(undefined, 1000), false);
+assertEqual('時限內的第二次點擊是確認步驟（武裝到期時間=1000+3000，現在是1000+500）', fv2ConfirmStepDecide_(1000 + 3000, 1000 + 500), true);
+assertEqual('剛好在到期時間那一刻不算確認（now要嚴格小於armedUntil）', fv2ConfirmStepDecide_(2000, 2000), false);
+assertEqual('超過3秒逾時後視為沒武裝，等同第一次點擊', fv2ConfirmStepDecide_(1000, 1000 + 3001), false);
+assertEqual('時限內再點第三次仍判定為確認（連點不影響，防重送交給DOM disabled）', fv2ConfirmStepDecide_(1000 + 3000, 1000 + 2999), true);
+
+assertEqual('提示文字固定格式：品名　年月　來源', fv2ConfirmBatchHintText_('諾力維他鈣（籃底黑人）', '2028 年 1 月', '手動指定'), '將寫入：諾力維他鈣（籃底黑人）　2028 年 1 月　來源：手動指定');
+assertEqual('品名為空時仍組出格式一致的提示文字（不拋錯）', fv2ConfirmBatchHintText_('', '28/05', '手動指定'), '將寫入：　28/05　來源：手動指定');
 
 console.log(`\n共 ${total} 項斷言，通過 ${passed} 項`);
 console.log(passed === total ? '全部通過' : '有測試沒過！');

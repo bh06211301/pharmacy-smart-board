@@ -2010,12 +2010,26 @@ document.getElementById('shelf-expiry-submit').addEventListener('click', async (
   }
 });
 
-// 「指定目前批次」：以清單裡那一筆內容，新增一筆來源「手動指定」的新記錄（確認目前在架是這批）。
-// 不修改/刪除舊記錄（資料表只增不改）——這點跟一般送出共用同一支 /shelf-expiry POST，只是
-// 直接用已知合法的值組 payload，不經過表單驗證 UI。
+// 「指定目前批次」兩段式確認（2026-11-29 審查要求，取代原本「點一下就送出」）：第一次點擊
+// 只「武裝」按鈕、顯示將寫入的內容，3秒後沒有第二次點擊就自動復原；第二次點擊（時限內）才
+// 真的送出。不用瀏覽器 confirm() 對話框（會中斷畫面、樣式不受控），用按鈕文字＋旁邊提示文字
+// 代替。以清單裡那一筆內容，新增一筆來源「手動指定」的新記錄（確認目前在架是這批）——不修改
+// /刪除舊記錄（資料表只增不改），跟一般送出共用同一支 /shelf-expiry POST，只是直接用已知
+// 合法的值組 payload，不經過表單驗證 UI。
+const FV2_CONFIRM_WINDOW_MS_ = 3000;
+// 純函式（跟測試共用）：armedUntil 是上次第一次點擊時設的到期時間戳，now 是這次點擊的時間戳。
+// 沒武裝過（undefined/0）或已經過期，都視為「這次點擊是第一次」，不是確認。
+function fv2ConfirmStepDecide_(armedUntil, now) {
+  return !!armedUntil && now < armedUntil;
+}
+// 純函式（跟測試共用）：組出「即將寫入」提示文字，固定格式「品名　年月　來源：X」。
+function fv2ConfirmBatchHintText_(label, ymText, source) {
+  return `將寫入：${label}　${ymText}　來源：${source}`;
+}
+const fv2ConfirmBatchTimers_ = new WeakMap(); // 按鈕 → setTimeout id，每個按鈕各自獨立的武裝倒數
 document.getElementById('shelf-expiry-existing-list').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-confirm-batch]');
-  if (!btn) return;
+  if (!btn || btn.disabled) return; // 連點防呆：送出中(disabled)的按鈕原生就不會再觸發click，這裡多一層保險
   const card = btn.closest('[data-existing-record]');
   let r;
   try {
@@ -2024,6 +2038,42 @@ document.getElementById('shelf-expiry-existing-list').addEventListener('click', 
     fv2Toast_('這筆記錄資料讀取失敗，請重新整理畫面', true);
     return;
   }
+
+  const armedUntil = parseInt(btn.dataset.armedUntil || '0', 10);
+  const isConfirmStep = fv2ConfirmStepDecide_(armedUntil, Date.now());
+  let hint = card.querySelector('[data-confirm-hint]');
+
+  if (!isConfirmStep) {
+    // 第一次點擊：只武裝＋顯示提示，不送出。
+    const idx = fv2ShelfExpiryProductIndex_();
+    const info = idx[r.productId];
+    const label = info ? fv2ProductDisplayLabel_(info.productName, info.feature) : (r.productName || r.productId);
+    const norm = fv2NormalizeExpiryInput_(r.expiryYearMonth);
+    const ymText = norm.ok ? norm.displayText : r.expiryYearMonth;
+    if (!hint) {
+      hint = document.createElement('div');
+      hint.className = 'conflict-text';
+      hint.dataset.confirmHint = '1';
+      btn.insertAdjacentElement('beforebegin', hint);
+    }
+    hint.textContent = fv2ConfirmBatchHintText_(label, ymText, '手動指定'); // textContent，不是innerHTML，天然不怕XSS
+    btn.textContent = '再按一次確認寫入';
+    btn.dataset.armedUntil = String(Date.now() + FV2_CONFIRM_WINDOW_MS_);
+    clearTimeout(fv2ConfirmBatchTimers_.get(btn));
+    const timerId = setTimeout(() => {
+      btn.textContent = '指定目前批次';
+      delete btn.dataset.armedUntil;
+      hint.remove();
+    }, FV2_CONFIRM_WINDOW_MS_);
+    fv2ConfirmBatchTimers_.set(btn, timerId);
+    return;
+  }
+
+  // 第二次點擊（時限內）：真的送出。
+  clearTimeout(fv2ConfirmBatchTimers_.get(btn));
+  fv2ConfirmBatchTimers_.delete(btn);
+  delete btn.dataset.armedUntil;
+  if (hint) hint.remove();
   btn.disabled = true; btn.textContent = '處理中…';
   const payload = fv2ShelfExpiryPayload_({
     recordId: genRequestId_(), storeId: r.storeId, productId: r.productId,
