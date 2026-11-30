@@ -1850,6 +1850,9 @@ function fv2LatestObservationDate_(existingRecords, productId) {
   });
   return latest;
 }
+// ⚠️ 此函式與 shelf-expiry-logic.js 的 needsExpiryReminder 邏輯需同步修改——field-v2.html
+// 沒有 module export，這裡是複製貼上的版本，兩邊規則分家會導致同一個「店-產品」在到店頁跟
+// 店端效期畫面判斷出不同的提醒結果。
 function fv2NeedsExpiryReminder_(orders, returns, existingRecords, productId, todayIso, monthsThreshold) {
   if (fv2IsDiscontinued_(orders, returns, productId)) return false;
   const lastOrderDate = fv2LastOrderDate_(orders, productId);

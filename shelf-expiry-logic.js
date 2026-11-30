@@ -200,6 +200,9 @@ export function isProductDiscontinued_(orders, returns, productId) {
 // orders/returns 是 /pharmacy-profile 既有形狀；existingRecords 是 /shelf-expiry 既有形狀
 // （欄位 recordDate，不是 date，這裡做轉換，呼叫端不用自己轉）。
 export const FV2_REMINDER_MONTHS_THRESHOLD_ = 4;
+// ⚠️ 此函式與 field-v2.html 的 fv2NeedsExpiryReminder_ 邏輯需同步修改——field-v2.html 沒有
+// module export，那邊是複製貼上的版本，兩邊規則分家會導致同一個「店-產品」在到店頁跟店端
+// 效期畫面判斷出不同的提醒結果。
 export function needsExpiryReminder({ orders = [], returns = [], existingRecords = [], productId, today, monthsThreshold = FV2_REMINDER_MONTHS_THRESHOLD_ } = {}) {
   if (!productId || !today) return false;
   if (isProductDiscontinued_(orders, returns, productId)) return false;
