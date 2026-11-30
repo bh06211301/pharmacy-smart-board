@@ -194,6 +194,11 @@ function fv2GroupProductsByName_(products) {
   return result;
 }
 
+// ---- 複製自 field-v2.html 的「今天是否已記錄」判斷：進度/排序/篩選用的是「今天」，不是
+// 「有沒有記過」；跟 fv2PickCurrentShelfExpiryRecords_ 挑的「目前有效」是分開的兩件事 ----
+function fv2HasRecordToday_(records, productId, todayIso) {
+  return (records || []).some(r => r.productId === productId && fv2NormalizeDateForCompare_(r.recordDate) === todayIso);
+}
 // ---- 複製自 field-v2.html 的清單組裝／排序／篩選／進度 ----
 function fv2BuildShelfExpiryRows_(products, orders, returns, existingRecords, todayIso) {
   const pickedByProduct = fv2PickCurrentShelfExpiryRecords_(existingRecords);
@@ -205,7 +210,8 @@ function fv2BuildShelfExpiryRows_(products, orders, returns, existingRecords, to
     const row = {
       productId: p.productId, productName: p.productName, feature: p.feature || '',
       lastOrderDate: fv2LastOrderDate_(orders, p.productId),
-      isRecorded: !!current,
+      isRecorded: fv2HasRecordToday_(existingRecords, p.productId, todayIso),
+      lastRecord: current,
       currentExpiry: current ? current.expiryYearMonth : null,
       isNearExpiry: current ? fv2IsNearExpiry_(current.expiryYearMonth, todayIso) : false,
     };
@@ -223,7 +229,7 @@ function fv2SortShelfExpiryRows_(rows) {
 function fv2ApplyShelfExpiryFilter_(rows, filter) {
   if (filter === 'unrecorded') return rows.filter(r => !r.isRecorded);
   if (filter === 'recorded') return rows.filter(r => r.isRecorded);
-  if (filter === 'nearexpiry') return rows.filter(r => r.isRecorded && r.isNearExpiry);
+  if (filter === 'nearexpiry') return rows.filter(r => !!r.lastRecord && r.isNearExpiry);
   return rows;
 }
 function fv2ShelfExpiryProgress_(rows) {
@@ -608,6 +614,52 @@ assertEqual('日期正規化：未補零YYYY/M/D轉成補零YYYY-MM-DD', fv2Norm
 assertEqual('日期正規化：格式不明原樣傳回，不拋錯', fv2NormalizeDateForCompare_('不是日期'), '不是日期');
 assertEqual('日期正規化：空值回傳空字串', fv2NormalizeDateForCompare_(''), '');
 
+// ==================== 「已記錄」＝今天已記錄（不是曾經記過） ====================
+{
+  const todayIso = '2026-11-30';
+  assertEqual('今天已記錄 → true', fv2HasRecordToday_([{ productId: 'P1', recordDate: '2026-11-30' }], 'P1', todayIso), true);
+  assertEqual('昨天記過、今天沒記 → false', fv2HasRecordToday_([{ productId: 'P1', recordDate: '2026-11-29' }], 'P1', todayIso), false);
+  assertEqual('從未記錄 → false', fv2HasRecordToday_([], 'P1', todayIso), false);
+  assertEqual('同一天多筆只要有一筆符合就算true', fv2HasRecordToday_([
+    { productId: 'P1', recordDate: '2026-11-28' },
+    { productId: 'P1', recordDate: '2026-11-30' },
+  ], 'P1', todayIso), true);
+  assertEqual('只比對同一個productId，別的產品今天記錄不算這個產品已記錄', fv2HasRecordToday_([{ productId: 'P2', recordDate: '2026-11-30' }], 'P1', todayIso), false);
+  // recordDate 跟 todayIso 格式不一致（未補零 vs 補零）也要能正確比對
+  assertEqual('recordDate未補零格式（YYYY/M/D）正規化後仍能比對出今天', fv2HasRecordToday_([{ productId: 'P1', recordDate: '2026/11/30' }], 'P1', todayIso), true);
+}
+{
+  // 整合進 fv2BuildShelfExpiryRows_：今天記過 → isRecorded=true，lastRecord仍是「目前有效」那筆
+  const products = [{ productId: 'P1', productName: 'A', feature: '' }, { productId: 'P2', productName: 'B', feature: '' }];
+  const orders = [{ productId: 'P1', date: '2026-01-01' }, { productId: 'P2', date: '2026-01-01' }];
+  const returns = [];
+  const todayIso = '2026-11-30';
+  const existing = [
+    { productId: 'P1', source: '實看', expiryYearMonth: '27/03', recordDate: '2026-11-30' }, // P1 今天記過
+    { productId: 'P2', source: '實看', expiryYearMonth: '27/05', recordDate: '2026-11-29' }, // P2 昨天記過，今天沒記
+  ];
+  const { active } = fv2BuildShelfExpiryRows_(products, orders, returns, existing, todayIso);
+  const p1 = active.find(r => r.productId === 'P1');
+  const p2 = active.find(r => r.productId === 'P2');
+  assertEqual('今天記過的 isRecorded=true', p1.isRecorded, true);
+  assertEqual('昨天記過、今天沒記的 isRecorded=false（仍算未記錄）', p2.isRecorded, false);
+  assertEqual('P2 雖然今天未記錄，lastRecord仍保留昨天那筆（目前有效的效期）', p2.lastRecord.expiryYearMonth, '27/05');
+  assertEqual('P2 currentExpiry 用 lastRecord（不受今天有沒有記影響）', p2.currentExpiry, '27/05');
+}
+{
+  // 同日多筆：同一天記了兩筆（例如先記一個效期又改記另一個），isRecorded 仍是 true，不會被
+  // 「本來有一筆今天的記錄又被另一筆蓋掉」誤判成 false。
+  const products = [{ productId: 'P1', productName: 'A', feature: '' }];
+  const orders = [{ productId: 'P1', date: '2026-01-01' }];
+  const existing = [
+    { productId: 'P1', source: '實看', expiryYearMonth: '27/03', recordDate: '2026-11-30' },
+    { productId: 'P1', source: '手動指定', expiryYearMonth: '27/04', recordDate: '2026-11-30' },
+  ];
+  const { active } = fv2BuildShelfExpiryRows_(products, orders, [], existing, '2026-11-30');
+  assertEqual('同日多筆仍判定今天已記錄', active[0].isRecorded, true);
+  assertEqual('同日多筆時 lastRecord 取優先級較高者（手動指定）', active[0].lastRecord.source, '手動指定');
+}
+
 // ==================== 同品名分組 ====================
 {
   const products = [
@@ -639,15 +691,19 @@ assertEqual('空陣列回傳空陣列', fv2GroupProductsByName_([]), []);
 }
 
 // ==================== 篩選：未記錄／已記錄／快到期 ====================
+// 2026-11-30 改：isRecorded＝「今天」有沒有記，不是「有沒有記過」；快到期篩選改成看
+// lastRecord（目前有效的效期）近不近，跟今天有沒有動作無關（昨天記的快到期品項，今天
+// 還沒動作，也要能在快到期分頁看到）。
 {
   const rows = [
-    { productId: 'P1', isRecorded: false, isNearExpiry: false },
-    { productId: 'P2', isRecorded: true, isNearExpiry: true },
-    { productId: 'P3', isRecorded: true, isNearExpiry: false },
+    { productId: 'P1', isRecorded: false, lastRecord: null, isNearExpiry: false },
+    { productId: 'P2', isRecorded: true, lastRecord: { expiryYearMonth: '26/12' }, isNearExpiry: true },
+    { productId: 'P3', isRecorded: true, lastRecord: { expiryYearMonth: '29/06' }, isNearExpiry: false },
+    { productId: 'P4', isRecorded: false, lastRecord: { expiryYearMonth: '27/01' }, isNearExpiry: true },
   ];
-  assertEqual('未記錄篩選', fv2ApplyShelfExpiryFilter_(rows, 'unrecorded').map(r => r.productId), ['P1']);
-  assertEqual('已記錄篩選', fv2ApplyShelfExpiryFilter_(rows, 'recorded').map(r => r.productId), ['P2', 'P3']);
-  assertEqual('快到期篩選（只在已記錄範圍內）', fv2ApplyShelfExpiryFilter_(rows, 'nearexpiry').map(r => r.productId), ['P2']);
+  assertEqual('未記錄篩選（今天沒記，即使之前記過快到期的也算未記錄）', fv2ApplyShelfExpiryFilter_(rows, 'unrecorded').map(r => r.productId), ['P1', 'P4']);
+  assertEqual('已記錄篩選（今天記的）', fv2ApplyShelfExpiryFilter_(rows, 'recorded').map(r => r.productId), ['P2', 'P3']);
+  assertEqual('快到期篩選：看目前有效效期近不近，跟今天有沒有記無關（P4今天沒記但快到期也要出現）', fv2ApplyShelfExpiryFilter_(rows, 'nearexpiry').map(r => r.productId), ['P2', 'P4']);
 }
 
 // ==================== 進度 ====================
