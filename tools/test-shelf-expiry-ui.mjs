@@ -1,8 +1,9 @@
-// 2026-11-28／2026-11-29（分支4）：驗證店端效期獨立畫面（field-v2.html）的純邏輯——
+// 2026-11-28~30（分支4/5）：驗證店端效期獨立畫面（field-v2.html）的純邏輯——
 // 效期年月輸入正規化、每產品取「目前有效」一筆、冪等識別、送出 payload 組裝（含
-// expiryKey）、品名＋特徵合併顯示與搜尋、效期庫批次的資料品質分類與依產品篩選排序、
-// ?shelf=1&pharmacy= 捷徑參數解析（含惡意字串）、worker.js 讀取產品效期庫的 export CSV
-// 解析與欄位對不上時的退回行為。
+// expiryKey）、品名＋特徵合併顯示與搜尋同品名分組、效期庫批次的資料品質分類與依產品篩選
+// 排序、?shelf=1&pharmacy= 捷徑參數解析（含惡意字串）、worker.js 讀取產品效期庫的 export
+// CSV 解析與欄位對不上時的退回行為、在架/已停進判斷、快到期判斷、延遲送出＋復原佇列（可
+// 注入時間來源，不用真的等5秒）、年份月份快選、條碼正規化與對應。
 // field-v2.html 部分：跟實作保持同一份邏輯（複製貼上，不是 import——field-v2.html 沒有對外
 // 匯出函式，比照 test-tag-followup-rules.mjs／test-shelf-expiry-write.mjs 的既有慣例）。
 // worker.js 的 CSV 解析部分：通用轉換函式（parseExportCsv_ 等）直接 import 真實模組
@@ -12,15 +13,6 @@
 // 執行：node tools/test-shelf-expiry-ui.mjs
 
 import { parseExportCsv_, validateCsvHeader_, exportRowsToGvizShape_ } from '../order-csv-reader.js';
-
-// ---- 複製自 field-v2.html 的 fv2ConfirmStepDecide_／fv2ConfirmBatchHintText_ ----
-// （2026-11-29「指定目前批次」兩段式確認，取代原本的瀏覽器 confirm() 對話框）
-function fv2ConfirmStepDecide_(armedUntil, now) {
-  return !!armedUntil && now < armedUntil;
-}
-function fv2ConfirmBatchHintText_(label, ymText, source) {
-  return `將寫入：${label}　${ymText}　來源：${source}`;
-}
 
 // ---- 複製自 worker.js 的 EXPIRY_BANK_COLUMN_TYPES_／parseExpiryBankCsv_ ----
 const EXPIRY_BANK_COLUMN_TYPES_ = {
@@ -127,6 +119,181 @@ function fv2GroupExpiryBankForProduct_(batches, productId, todayIso) {
 function fv2ParseShelfShortcut_(search) {
   const params = new URLSearchParams(search);
   return { shelf: params.get('shelf') === '1', pharmacy: params.get('pharmacy') || '' };
+}
+
+// ---- 複製自 field-v2.html 的快到期判斷 ----
+const FV2_NEAR_EXPIRY_MONTHS_ = 6;
+function fv2MonthsUntilExpiry_(yearMonth, todayIso) {
+  const m = String(yearMonth || '').match(/^(\d{2})\/(\d{2})$/);
+  if (!m || !todayIso) return null;
+  const expYear = 2000 + parseInt(m[1], 10), expMonth = parseInt(m[2], 10);
+  const td = new Date(todayIso + 'T00:00:00');
+  if (isNaN(td.getTime())) return null;
+  return (expYear - td.getFullYear()) * 12 + (expMonth - (td.getMonth() + 1));
+}
+function fv2IsNearExpiry_(yearMonth, todayIso, monthsThreshold) {
+  const months = fv2MonthsUntilExpiry_(yearMonth, todayIso);
+  if (months === null) return false;
+  return months <= (monthsThreshold == null ? FV2_NEAR_EXPIRY_MONTHS_ : monthsThreshold);
+}
+
+// ---- 複製自 field-v2.html 的已停進判斷 ----
+// 2026-11-30：orders[].date 是補零 'YYYY-MM-DD'，returns[].date 是 parseGvizDate() 吐出的
+// 未補零 'YYYY/M/D'，兩邊格式不一樣，字串直接比大小在跨月/跨年時會比錯，手動驗證時發現，
+// 兩邊都要先正規化才能正確比較。
+function fv2NormalizeDateForCompare_(raw) {
+  const s = String(raw || '').trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!m) m = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (!m) return s;
+  return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+}
+function fv2LastDiscontinuedReturnDate_(returns, productId) {
+  let latest = null;
+  (returns || []).forEach(ret => {
+    (ret.items || []).forEach(item => {
+      if (item.productId === productId && item.reason === '停售' && ret.date) {
+        const d = fv2NormalizeDateForCompare_(ret.date);
+        if (!latest || d > latest) latest = d;
+      }
+    });
+  });
+  return latest;
+}
+function fv2LastOrderDate_(orders, productId) {
+  let latest = null;
+  (orders || []).forEach(o => {
+    if (o.productId === productId && o.date) {
+      const d = fv2NormalizeDateForCompare_(o.date);
+      if (!latest || d > latest) latest = d;
+    }
+  });
+  return latest;
+}
+function fv2IsDiscontinued_(orders, returns, productId) {
+  const discDate = fv2LastDiscontinuedReturnDate_(returns, productId);
+  if (!discDate) return false;
+  const lastOrder = fv2LastOrderDate_(orders, productId);
+  return !(lastOrder && lastOrder > discDate);
+}
+
+// ---- 複製自 field-v2.html 的同品名分組 ----
+function fv2GroupProductsByName_(products) {
+  const byName = {};
+  (products || []).forEach(p => {
+    const key = p.productName || p.productId;
+    byName[key] = byName[key] || [];
+    byName[key].push(p);
+  });
+  const result = [];
+  Object.keys(byName).forEach(name => {
+    const members = byName[name];
+    if (members.length >= 2) result.push({ type: 'group', name, members });
+    else result.push({ type: 'single', row: members[0] });
+  });
+  return result;
+}
+
+// ---- 複製自 field-v2.html 的清單組裝／排序／篩選／進度 ----
+function fv2BuildShelfExpiryRows_(products, orders, returns, existingRecords, todayIso) {
+  const pickedByProduct = fv2PickCurrentShelfExpiryRecords_(existingRecords);
+  const orderedIds = new Set((orders || []).map(o => o.productId).filter(Boolean));
+  const active = [], discontinued = [];
+  (products || []).forEach(p => {
+    if (!orderedIds.has(p.productId)) return;
+    const current = pickedByProduct[p.productId] || null;
+    const row = {
+      productId: p.productId, productName: p.productName, feature: p.feature || '',
+      lastOrderDate: fv2LastOrderDate_(orders, p.productId),
+      isRecorded: !!current,
+      currentExpiry: current ? current.expiryYearMonth : null,
+      isNearExpiry: current ? fv2IsNearExpiry_(current.expiryYearMonth, todayIso) : false,
+    };
+    (fv2IsDiscontinued_(orders, returns, p.productId) ? discontinued : active).push(row);
+  });
+  const others = (products || []).filter(p => !orderedIds.has(p.productId))
+    .map(p => ({ productId: p.productId, productName: p.productName, feature: p.feature || '' }));
+  return { active, discontinued, others };
+}
+function fv2SortShelfExpiryRows_(rows) {
+  const unrecorded = rows.filter(r => !r.isRecorded).sort((a, b) => (b.lastOrderDate || '').localeCompare(a.lastOrderDate || ''));
+  const recorded = rows.filter(r => r.isRecorded).sort((a, b) => (a.currentExpiry || '').localeCompare(b.currentExpiry || ''));
+  return [...unrecorded, ...recorded];
+}
+function fv2ApplyShelfExpiryFilter_(rows, filter) {
+  if (filter === 'unrecorded') return rows.filter(r => !r.isRecorded);
+  if (filter === 'recorded') return rows.filter(r => r.isRecorded);
+  if (filter === 'nearexpiry') return rows.filter(r => r.isRecorded && r.isNearExpiry);
+  return rows;
+}
+function fv2ShelfExpiryProgress_(rows) {
+  const total = rows.length;
+  const done = rows.filter(r => r.isRecorded).length;
+  return { done, total, pct: total ? Math.round(done / total * 100) : 0 };
+}
+
+// ---- 複製自 field-v2.html 的延遲送出佇列（時間來源可注入） ----
+function fv2CreateDeferredQueue_(flushFn) {
+  const pending = new Map();
+  let seq = 0;
+  return {
+    enqueue(item, delayMs, timerApi) {
+      timerApi = timerApi || { setTimeout, clearTimeout };
+      const id = 'dq' + (++seq);
+      const timer = timerApi.setTimeout(() => { pending.delete(id); flushFn(item); }, delayMs);
+      pending.set(id, { item, timer, clear: timerApi.clearTimeout });
+      return id;
+    },
+    undo(id) {
+      const entry = pending.get(id);
+      if (!entry) return false;
+      entry.clear(entry.timer);
+      pending.delete(id);
+      return true;
+    },
+    flushAll() {
+      const items = [];
+      pending.forEach(entry => { entry.clear(entry.timer); items.push(entry.item); });
+      pending.clear();
+      items.forEach(flushFn);
+    },
+    size() { return pending.size; },
+  };
+}
+
+// ---- 複製自 field-v2.html 的年份快選／年月轉換 ----
+function fv2ManualYearOptions_(thisYear) {
+  const years = []; for (let i = 0; i < 7; i++) years.push(thisYear + i);
+  return years;
+}
+function fv2YearMonthToPayload_(year, month) {
+  if (!year || !month) return null;
+  return `${String(year % 100).padStart(2, '0')}/${String(month).padStart(2, '0')}`;
+}
+
+// ---- 複製自 field-v2.html 的條碼正規化／索引／比對 ----
+function fv2NormalizeBarcode_(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length === 12 ? '0' + digits : digits;
+}
+function fv2BuildBarcodeIndex_(pairsArrays) {
+  const index = {};
+  (pairsArrays || []).forEach(pairs => {
+    (pairs || []).forEach(p => {
+      const code = fv2NormalizeBarcode_(p.barcode != null ? p.barcode : p.scanCode);
+      const pid = (p.productId || '').trim();
+      if (!code || !pid) return;
+      index[code] = index[code] || new Set();
+      index[code].add(pid);
+    });
+  });
+  return index;
+}
+function fv2MatchBarcode_(rawCode, index) {
+  const code = fv2NormalizeBarcode_(rawCode);
+  if (!code || !index[code]) return [];
+  return Array.from(index[code]);
 }
 
 let total = 0;
@@ -368,20 +535,208 @@ const EXPIRY_BANK_HEADER_ = '效期ID,產品編號,效期日期,批號,備註,�
   assertEqual('回應是登入頁時判定不可信（分頁權限/gid問題）', loginPage.ok, false);
 }
 
-// ==================== 「指定目前批次」兩段式確認 ====================
-// fv2ConfirmStepDecide_：第一次點擊（沒武裝過）不送出，第二次點擊（時限內）才送出，逾時要
-// 自動復原成「沒武裝」狀態，連點（時限內多次點）不會變成重複送出（第2次就已經走送出分支，
-// 實際 DOM 行為裡送出分支會立刻 disabled 按鈕，純函式這裡只驗證「時限內永遠判定為確認」這個
-// 不受「點了幾次」影響的性質，點擊節流/防重送交給 DOM 層的 disabled 檢查）。
-assertEqual('第一次點擊（armedUntil=0，從未武裝）不是確認步驟', fv2ConfirmStepDecide_(0, 1000), false);
-assertEqual('第一次點擊（armedUntil=undefined）不是確認步驟', fv2ConfirmStepDecide_(undefined, 1000), false);
-assertEqual('時限內的第二次點擊是確認步驟（武裝到期時間=1000+3000，現在是1000+500）', fv2ConfirmStepDecide_(1000 + 3000, 1000 + 500), true);
-assertEqual('剛好在到期時間那一刻不算確認（now要嚴格小於armedUntil）', fv2ConfirmStepDecide_(2000, 2000), false);
-assertEqual('超過3秒逾時後視為沒武裝，等同第一次點擊', fv2ConfirmStepDecide_(1000, 1000 + 3001), false);
-assertEqual('時限內再點第三次仍判定為確認（連點不影響，防重送交給DOM disabled）', fv2ConfirmStepDecide_(1000 + 3000, 1000 + 2999), true);
+// ==================== 快到期判斷（邊界） ====================
+assertEqual('剛好6個月內算快到期（邊界：等於門檻）', fv2IsNearExpiry_('29/05', '2028-11-30'), true);
+assertEqual('7個月後不算快到期', fv2IsNearExpiry_('29/06', '2028-11-30'), false);
+assertEqual('已過期也算快到期（更急迫）', fv2IsNearExpiry_('28/01', '2028-11-30'), true);
+assertEqual('格式不明回傳false，不拋錯', fv2IsNearExpiry_('不是年月', '2028-11-30'), false);
+assertEqual('可自訂門檻（3個月）', fv2IsNearExpiry_('29/02', '2028-11-30', 3), true);
+assertEqual('可自訂門檻（3個月，超過3個月不算）', fv2IsNearExpiry_('29/03', '2028-11-30', 3), false);
 
-assertEqual('提示文字固定格式：品名　年月　來源', fv2ConfirmBatchHintText_('諾力維他鈣（籃底黑人）', '2028 年 1 月', '手動指定'), '將寫入：諾力維他鈣（籃底黑人）　2028 年 1 月　來源：手動指定');
-assertEqual('品名為空時仍組出格式一致的提示文字（不拋錯）', fv2ConfirmBatchHintText_('', '28/05', '手動指定'), '將寫入：　28/05　來源：手動指定');
+// ==================== 在架／已停進判斷 ====================
+{
+  // 停售後無再叫貨 → 已停進
+  const orders = [{ productId: 'P1', date: '2026-01-01' }];
+  const returns = [{ date: '2026-06-01', items: [{ productId: 'P1', reason: '停售' }] }];
+  assertEqual('停售後無再叫貨 → 已停進', fv2IsDiscontinued_(orders, returns, 'P1'), true);
+}
+{
+  // 停售後又叫貨 → 回頭進貨，不算停進
+  const orders = [{ productId: 'P1', date: '2026-01-01' }, { productId: 'P1', date: '2026-08-01' }];
+  const returns = [{ date: '2026-06-01', items: [{ productId: 'P1', reason: '停售' }] }];
+  assertEqual('停售後又叫貨 → 不算已停進', fv2IsDiscontinued_(orders, returns, 'P1'), false);
+}
+{
+  // 多次退貨取最近一次停售：第一次停售後有叫貨(不算停進)，但之後又停售一次且無再叫貨 → 應判定已停進
+  const orders = [{ productId: 'P1', date: '2026-03-01' }];
+  const returns = [
+    { date: '2026-01-01', items: [{ productId: 'P1', reason: '停售' }] },
+    { date: '2026-06-01', items: [{ productId: 'P1', reason: '停售' }] },
+  ];
+  assertEqual('多次退貨取最近一次停售日期判斷', fv2IsDiscontinued_(orders, returns, 'P1'), true);
+}
+{
+  // 退貨原因空白 → 不影響，不算已停進
+  const orders = [{ productId: 'P1', date: '2026-01-01' }];
+  const returns = [{ date: '2026-06-01', items: [{ productId: 'P1', reason: '' }] }];
+  assertEqual('退貨原因空白 → 不算已停進', fv2IsDiscontinued_(orders, returns, 'P1'), false);
+}
+{
+  // 庫存調整（非停售原因） → 不影響
+  const orders = [{ productId: 'P1', date: '2026-01-01' }];
+  const returns = [{ date: '2026-06-01', items: [{ productId: 'P1', reason: '庫存調整' }] }];
+  assertEqual('庫存調整原因 → 不算已停進', fv2IsDiscontinued_(orders, returns, 'P1'), false);
+}
+{
+  // 換效期（非停售原因） → 不影響
+  const orders = [{ productId: 'P1', date: '2026-01-01' }];
+  const returns = [{ date: '2026-06-01', items: [{ productId: 'P1', reason: '換效期' }] }];
+  assertEqual('換效期原因 → 不算已停進', fv2IsDiscontinued_(orders, returns, 'P1'), false);
+}
+{
+  // 從未退貨過 → 不算已停進
+  assertEqual('從未退貨過 → 不算已停進', fv2IsDiscontinued_([{ productId: 'P1', date: '2026-01-01' }], [], 'P1'), false);
+}
+{
+  // 2026-11-30 實測發現的格式混用迴歸測試：orders用補零'YYYY-MM-DD'，returns用未補零
+  // 'YYYY/M/D'（例如'2026/9/1'）。若直接字串比大小，'2026/9/1' 字串會被誤判比
+  // '2026-10-15' 新（因為'9'>'1'），導致「停售後又叫貨」的回頭進貨被誤判成「還是已停進」。
+  // 兩邊正規化後才能正確判斷：9月1日退貨停售，10月15日又叫貨（真的晚於退貨）→ 不算已停進。
+  const orders = [{ productId: 'P1', date: '2026-10-15' }];
+  const returns = [{ date: '2026/9/1', items: [{ productId: 'P1', reason: '停售' }] }];
+  assertEqual('退貨日2026/9/1（未補零）vs 叫貨日2026-10-15（補零），正規化後正確判斷為回頭進貨', fv2IsDiscontinued_(orders, returns, 'P1'), false);
+}
+{
+  // 反向情境：退貨在10月、叫貨在9月（更早），即使字串'9'<'10'看起來"比較小"，正規化後
+  // 2026-09-05 確實早於 2026-10-01，應判定已停進（沒有回頭進貨）。
+  const orders = [{ productId: 'P1', date: '2026-09-05' }];
+  const returns = [{ date: '2026/10/1', items: [{ productId: 'P1', reason: '停售' }] }];
+  assertEqual('叫貨日早於退貨日（正規化後比較），判定已停進', fv2IsDiscontinued_(orders, returns, 'P1'), true);
+}
+assertEqual('日期正規化：補零YYYY-MM-DD原樣保留', fv2NormalizeDateForCompare_('2026-01-05'), '2026-01-05');
+assertEqual('日期正規化：未補零YYYY/M/D轉成補零YYYY-MM-DD', fv2NormalizeDateForCompare_('2026/1/5'), '2026-01-05');
+assertEqual('日期正規化：格式不明原樣傳回，不拋錯', fv2NormalizeDateForCompare_('不是日期'), '不是日期');
+assertEqual('日期正規化：空值回傳空字串', fv2NormalizeDateForCompare_(''), '');
+
+// ==================== 同品名分組 ====================
+{
+  const products = [
+    { productId: 'P1', productName: '諾力維他鈣', feature: 'A' },
+    { productId: 'P2', productName: '諾力維他鈣', feature: 'B' },
+    { productId: 'P3', productName: '單一產品', feature: '' },
+  ];
+  const grouped = fv2GroupProductsByName_(products);
+  assertEqual('共2組（1個群組+1個單一）', grouped.length, 2);
+  const group = grouped.find(g => g.type === 'group');
+  assertEqual('群組名稱正確', group.name, '諾力維他鈣');
+  assertEqual('群組成員數=2', group.members.length, 2);
+  const single = grouped.find(g => g.type === 'single');
+  assertEqual('單一SKU維持單列', single.row.productId, 'P3');
+}
+assertEqual('空陣列回傳空陣列', fv2GroupProductsByName_([]), []);
+
+// ==================== 清單排序：未記錄優先排序、已記錄沉底 ====================
+{
+  const rows = [
+    { productId: 'P1', isRecorded: false, lastOrderDate: '2026-10-01' },
+    { productId: 'P2', isRecorded: false, lastOrderDate: '2026-11-01' },
+    { productId: 'P3', isRecorded: true, currentExpiry: '29/06' },
+    { productId: 'P4', isRecorded: true, currentExpiry: '28/01' },
+  ];
+  const sorted = fv2SortShelfExpiryRows_(rows);
+  assertEqual('未記錄在前，依最近叫貨日由近到遠（新到舊）', sorted.slice(0, 2).map(r => r.productId), ['P2', 'P1']);
+  assertEqual('已記錄沉到下方，依效期由近到遠（快到期優先）', sorted.slice(2).map(r => r.productId), ['P4', 'P3']);
+}
+
+// ==================== 篩選：未記錄／已記錄／快到期 ====================
+{
+  const rows = [
+    { productId: 'P1', isRecorded: false, isNearExpiry: false },
+    { productId: 'P2', isRecorded: true, isNearExpiry: true },
+    { productId: 'P3', isRecorded: true, isNearExpiry: false },
+  ];
+  assertEqual('未記錄篩選', fv2ApplyShelfExpiryFilter_(rows, 'unrecorded').map(r => r.productId), ['P1']);
+  assertEqual('已記錄篩選', fv2ApplyShelfExpiryFilter_(rows, 'recorded').map(r => r.productId), ['P2', 'P3']);
+  assertEqual('快到期篩選（只在已記錄範圍內）', fv2ApplyShelfExpiryFilter_(rows, 'nearexpiry').map(r => r.productId), ['P2']);
+}
+
+// ==================== 進度 ====================
+assertEqual('進度：已記錄/總數/百分比', fv2ShelfExpiryProgress_([{ isRecorded: true }, { isRecorded: false }, { isRecorded: true }, { isRecorded: false }]), { done: 2, total: 4, pct: 50 });
+assertEqual('空清單進度為0/0，百分比0不拋錯', fv2ShelfExpiryProgress_([]), { done: 0, total: 0, pct: 0 });
+
+// ==================== 延遲送出＋復原（用假時鐘，不用真的等5秒） ====================
+{
+  const flushed = [];
+  const queue = fv2CreateDeferredQueue_(item => flushed.push(item));
+  let capturedFn = null;
+  const fakeTimer = { setTimeout: (fn, ms) => { capturedFn = fn; return 'timer1'; }, clearTimeout: () => {} };
+  const qid = queue.enqueue({ label: 'A' }, 5000, fakeTimer);
+  assertEqual('5秒內沒到期，佇列裡還有1筆（尚未送出）', queue.size(), 1);
+  assertEqual('5秒內還沒呼叫flushFn', flushed.length, 0);
+  capturedFn(); // 模擬5秒到了，計時器觸發
+  assertEqual('5秒後送出，佇列清空', queue.size(), 0);
+  assertEqual('5秒後flushFn被呼叫1次', flushed.length, 1);
+}
+{
+  // 5秒內復原：不送出
+  const flushed = [];
+  const queue = fv2CreateDeferredQueue_(item => flushed.push(item));
+  let cleared = false;
+  const fakeTimer = { setTimeout: () => 'timer1', clearTimeout: () => { cleared = true; } };
+  const qid = queue.enqueue({ label: 'A' }, 5000, fakeTimer);
+  const undone = queue.undo(qid);
+  assertEqual('復原成功', undone, true);
+  assertEqual('復原時清掉計時器', cleared, true);
+  assertEqual('復原後佇列清空，不會送出', queue.size(), 0);
+  assertEqual('復原後flushFn沒被呼叫', flushed.length, 0);
+}
+{
+  // 離開畫面立即送出：flushAll() 不等計時器，立刻送出所有排隊中的項目
+  const flushed = [];
+  const queue = fv2CreateDeferredQueue_(item => flushed.push(item));
+  const fakeTimer = { setTimeout: () => 'timer1', clearTimeout: () => {} };
+  queue.enqueue({ label: 'A' }, 5000, fakeTimer);
+  queue.enqueue({ label: 'B' }, 5000, fakeTimer);
+  queue.flushAll();
+  assertEqual('flushAll 立刻送出全部排隊項目', flushed.map(i => i.label).sort(), ['A', 'B']);
+  assertEqual('flushAll 後佇列清空', queue.size(), 0);
+}
+{
+  // 連續記錄兩筆：第二筆入列前應該先把第一筆flush掉（實際UI邏輯是enqueue前呼叫flushAll），
+  // 這裡驗證佇列本身支援「先flushAll再enqueue下一筆」能讓兩筆都送出、不遺漏。
+  const flushed = [];
+  const queue = fv2CreateDeferredQueue_(item => flushed.push(item));
+  const fakeTimer = { setTimeout: () => 'timer1', clearTimeout: () => {} };
+  queue.enqueue({ label: 'A' }, 5000, fakeTimer);
+  queue.flushAll(); // 連續記錄下一筆前，先把上一筆送出
+  queue.enqueue({ label: 'B' }, 5000, fakeTimer);
+  queue.flushAll(); // 畫面關閉/背景化時再把最後這筆也送出
+  assertEqual('連續記錄兩筆都送出，不遺漏', flushed.map(i => i.label), ['A', 'B']);
+}
+{
+  // undo 一個不存在/已經flush過的id → 回傳false，不拋錯
+  const queue = fv2CreateDeferredQueue_(() => {});
+  assertEqual('undo不存在的id回傳false', queue.undo('not-exist'), false);
+}
+
+// ==================== 年份快選／月份快選轉年月 ====================
+assertEqual('年份快選：今年起7年', fv2ManualYearOptions_(2026), [2026, 2027, 2028, 2029, 2030, 2031, 2032]);
+assertEqual('年月轉換：2028年5月 → 28/05', fv2YearMonthToPayload_(2028, 5), '28/05');
+assertEqual('年月轉換：2028年12月 → 28/12', fv2YearMonthToPayload_(2028, 12), '28/12');
+assertEqual('年月轉換：缺年份回傳null', fv2YearMonthToPayload_(null, 5), null);
+assertEqual('年月轉換：缺月份回傳null', fv2YearMonthToPayload_(2028, null), null);
+
+// ==================== 條碼正規化與對應 ====================
+assertEqual('13碼EAN-13原樣保留', fv2NormalizeBarcode_('4711200680379'), '4711200680379');
+assertEqual('12碼UPC-A補0成13碼', fv2NormalizeBarcode_('123456789012'), '0123456789012');
+assertEqual('去除非數字字元（空白/破折號）', fv2NormalizeBarcode_('471 1200-680379'), '4711200680379');
+assertEqual('空字串回傳空字串', fv2NormalizeBarcode_(''), '');
+assertEqual('undefined回傳空字串，不拋錯', fv2NormalizeBarcode_(undefined), '');
+{
+  const index = fv2BuildBarcodeIndex_([
+    [{ productId: 'P1', barcode: '4711200680379' }],
+    [{ productId: 'P1', scanCode: '4711200680379' }, { productId: 'P2', scanCode: '123456789012' }],
+  ]);
+  assertEqual('12碼/13碼一致：UPC-A補0後跟EAN-13比對一致', fv2MatchBarcode_('123456789012', index), ['P2']);
+  assertEqual('單一產品的條碼對應到該產品', fv2MatchBarcode_('4711200680379', index), ['P1']);
+  assertEqual('找不到的條碼回傳空陣列', fv2MatchBarcode_('0000000000000', index), []);
+}
+{
+  // 一碼對多產品
+  const index = fv2BuildBarcodeIndex_([[{ productId: 'P1', barcode: '4562298392398' }, { productId: 'P2', barcode: '4562298392398' }]]);
+  const matches = fv2MatchBarcode_('4562298392398', index);
+  assertEqual('一個條碼對應到多個產品編號', matches.sort(), ['P1', 'P2']);
+}
 
 console.log(`\n共 ${total} 項斷言，通過 ${passed} 項`);
 console.log(passed === total ? '全部通過' : '有測試沒過！');

@@ -395,6 +395,11 @@ export default {
         return await handleExpiryBank(env, ctx);
       }
 
+      // ★ 店端效期（分支5）：掃條碼用的條碼→產品編號對照，純讀取，不需使用者核准
+      if (path === '/return-barcodes' && request.method === 'GET') {
+        return await handleReturnBarcodes(env, ctx);
+      }
+
       // ★ 2026-11-20：field-v2「標籤（可複選）」AI 建議（只讀，不寫任何正式資料，見 handleTagSuggest）
       if (path === '/api/tag-suggest') {
         return await handleTagSuggest(request, env, ctx);
@@ -3746,6 +3751,26 @@ async function handleExpiryBank(env, ctx) {
     })
     .filter(b => b.expiryId); // 效期ID是這張表的Key，沒有就不是有效列
   return json({ ok: true, batches });
+}
+
+// ============================================================
+// 條碼對照（分支5，field-v2 掃條碼用）：退貨明細「掃描入口」欄的 產品ID／條碼 配對。
+// 2026-11-30：掃條碼要把「掃到的條碼」反查成「產品編號」，條碼本質上是「產品」層級的識別碼，
+// 不是某一家店專屬的，所以這裡回全部店家的配對（不含店名/客戶代號，只回 productId+scanCode
+// 這兩個欄位，不洩露任何店家資料），跟 /expiry-bank 的「掃描輸入器」欄合併起來，前端就能組出
+// 完整的「條碼 → 產品編號」對照表（見 field-v2.html 的 fv2BuildBarcodeIndex_）。純讀取
+// SHEET_RETURN，走 fetchGvizSheet 既有 SWR 快取，不碰 fetchStoreOrdersAndReturns_／
+// handlePharmacyProfile／handleStoreTimeline 共用的既有邏輯，不影響其他端點輸出。
+async function handleReturnBarcodes(env, ctx) {
+  if (!env.SHEET_RETURN) return json({ ok: true, pairs: [] });
+  const { rows, colMap } = await fetchGvizSheet(env.SHEET_RETURN, null, env, ctx);
+  const pairs = rows
+    .map(row => ({
+      productId: String(gvizGet(row, colMap, '產品ID') || '').trim(),
+      scanCode: String(gvizGet(row, colMap, '掃描入口') || '').trim(),
+    }))
+    .filter(p => p.productId && p.scanCode);
+  return json({ ok: true, pairs });
 }
 
 // ============================================================
