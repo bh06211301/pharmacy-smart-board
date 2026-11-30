@@ -30,6 +30,8 @@ import {
   evaluateAccessGuard_,
   buildAllowedOriginList_,
   buildCorsHeaders_,
+  normalizeCorsRestrict_,
+  applyGuardResponseHeaders_,
 } from './worker-access-guard.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
@@ -120,20 +122,28 @@ const CORS_HEADERS = {
 // routeRequest_() 裡每一個 handler／json() 呼叫。
 //   env.ACCESS_GUARD_MODE：off／observe（預設）／enforce，見 worker-access-guard.js 檔頭註解
 //   env.ACCESS_KEY：wrangler secret，比對用，不出現在程式/commit/日誌
-//   env.ALLOWED_ORIGIN：CORS 允許來源，預設 DEFAULT_ALLOWED_ORIGIN_（GitHub Pages 正式網域）
+//   env.CORS_RESTRICT：off（預設，Allow-Origin 固定 '*'，跟這個功能上線前行為相同）／on（只允許
+//                      env.ALLOWED_ORIGIN 清單內的來源）。跟 ACCESS_GUARD_MODE 是兩個獨立開關，
+//                      理由見 worker-access-guard.js「CORS」區塊註解。
+//   env.ALLOWED_ORIGIN：CORS 允許來源，逗號分隔可填多個，預設 DEFAULT_ALLOWED_ORIGIN_（GitHub
+//                      Pages 正式網域）；只有 CORS_RESTRICT=on 時才會真的拿來限制。
 //   env.DEV_ALLOWED_ORIGIN：另外允許一個本機開發來源（例如 http://localhost:3000），不設就不開放
+//
+// 2026-11-30 修正輪：console.log 除了記錄 missing/wrong，也記錄 ok，方便用 wrangler tail 觀察
+// 「outcome=ok 佔比有沒有隨裝置陸續設定金鑰而上升」，判斷是否已經可以安全切到 enforce（見
+// 上線步驟草案）。這段只在 wrangler tail 這種主動監看時才會被看到，不是持久寫入的日誌。
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     const requestOrigin = request.headers.get('Origin');
     const allowedOrigins = buildAllowedOriginList_(env.ALLOWED_ORIGIN || DEFAULT_ALLOWED_ORIGIN_, env.DEV_ALLOWED_ORIGIN);
-    const corsHeaders = buildCorsHeaders_(requestOrigin, allowedOrigins);
+    const corsHeaders = buildCorsHeaders_(requestOrigin, allowedOrigins, {
+      corsRestrict: normalizeCorsRestrict_(env.CORS_RESTRICT),
+    });
 
     function withGuardHeaders_(resp, guardOutcome) {
-      const headers = new Headers(resp.headers);
-      Object.entries(corsHeaders).forEach(([k, v]) => headers.set(k, v));
-      if (guardOutcome) headers.set(ACCESS_GUARD_RESPONSE_HEADER_, guardOutcome);
+      const headers = applyGuardResponseHeaders_(new Headers(resp.headers), corsHeaders, guardOutcome);
       return new Response(resp.body, { status: resp.status, headers });
     }
 
@@ -149,10 +159,8 @@ export default {
       expectedKey: env.ACCESS_KEY,
     });
 
-    if (guard.outcome === 'missing' || guard.outcome === 'wrong') {
-      // 只記錄結果跟路徑/模式，絕不印金鑰內容（含 providedKey／expectedKey）。
-      console.log(`[access-guard] outcome=${guard.outcome} mode=${guard.mode} path=${path} method=${request.method}`);
-    }
+    // 只記錄結果跟路徑/模式，絕不印金鑰內容（含 providedKey／expectedKey）。
+    console.log(`[access-guard] outcome=${guard.outcome} mode=${guard.mode} path=${path} method=${request.method}`);
 
     if (guard.shouldBlock) {
       return withGuardHeaders_(json({ error: '缺少或錯誤的存取金鑰（X-Access-Key）' }, 401), guard.outcome);
@@ -179,6 +187,14 @@ export default {
 async function routeRequest_(request, env, ctx, path) {
       if (path === '/health') {
         return json({ ok: true, model: GEMINI_MODEL, time: new Date().toISOString() });
+      }
+
+      // ★ 2026-11-30（存取保護修正輪）：前端「輸入金鑰後驗證」用的輕量路由。跟 /health 不同，
+      // 這支路由不在白名單（不受 isAccessGuardPublicPath_ 放行），會走正常的 evaluateAccessGuard_
+      // 判斷，所以回應的 X-Access-Guard 標頭（ok/missing/wrong）才能真的反映剛輸入的金鑰對不對。
+      // 不讀任何試算表/KV，回應內容固定不含任何資料。
+      if (path === '/access-check' && request.method === 'GET') {
+        return json({ ok: true });
       }
 
       if (path === '/generate-script' && request.method === 'POST') {

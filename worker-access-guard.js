@@ -85,30 +85,78 @@ export function evaluateAccessGuard_({ mode, method, path, providedKey, expected
 }
 
 // ---------- CORS ----------
+//
+// 2026-11-30 修正輪：CORS 來源限制跟存取金鑰拆成兩個獨立開關（env.CORS_RESTRICT，預設 off）。
+// 理由：金鑰機制可以先 observe 再 enforce 慢慢上線，但 CORS 來源限制是「立刻生效、沒有中間
+// 狀態」的——只要 ALLOWED_ORIGIN 漏列一個合法來源，那個來源會立刻壞掉，沒有觀察期可言。拆開
+// 之後，上線順序才能先開金鑰觀察，確認 ALLOWED_ORIGIN 清單正確後，才跟金鑰 enforce 一起（或
+// 分別）打開 CORS 限制。
+//   CORS_RESTRICT=off（預設）：Access-Control-Allow-Origin 固定回 '*'，跟這個功能上線前的行為
+//                              完全相同——即使 ALLOWED_ORIGIN 設錯/漏列，也不會讓任何來源壞掉。
+//   CORS_RESTRICT=on          ：只有 ALLOWED_ORIGIN 清單內的來源才會拿到 Access-Control-Allow-
+//                              Origin（原樣回傳該來源）；不在清單內的來源則完全不回這個標頭
+//                              （瀏覽器端就會擋下，讀不到回應內容——這是真的限制，不是誤判）。
+// Access-Control-Allow-Headers／Allow-Methods／Max-Age／Expose-Headers 這幾個跟「CORS 來源限制」
+// 是兩件事（來源限制只管 Allow-Origin），不受 CORS_RESTRICT 影響，一律都加，讓金鑰標頭跟預檢
+// 快取在 CORS_RESTRICT 開關前後都正常運作。
 
-export function buildAllowedOriginList_(primaryOrigin, devOrigin) {
-  const list = [];
-  if (primaryOrigin) list.push(primaryOrigin);
-  if (devOrigin && devOrigin !== primaryOrigin) list.push(devOrigin);
+export function normalizeCorsRestrict_(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  return v === 'on' || v === 'true' || v === '1';
+}
+
+// env.ALLOWED_ORIGIN 支援逗號分隔多個來源（例如正式網域 + 開發用 localhost）。
+export function parseOriginList_(raw) {
+  return String(raw || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+export function buildAllowedOriginList_(allowedOriginRaw, devOrigin) {
+  const list = parseOriginList_(allowedOriginRaw);
+  if (devOrigin && !list.includes(devOrigin)) list.push(devOrigin);
   return list;
 }
 
-// 瀏覽器送的 Origin 若在白名單內就原樣回傳（讓該來源可以讀回應），否則回傳白名單第一個當預設
-// 值（非瀏覽器呼叫端——node fetch／curl——不會送 Origin，也不會檢查這個標頭，回什麼都不影響它）。
+// CORS_RESTRICT=on 時：白名單內的 Origin 原樣回傳；不在白名單（含沒有送 Origin 的非瀏覽器
+// 呼叫端）回傳空字串，呼叫端不會得到 Access-Control-Allow-Origin 標頭。
 export function resolveCorsOrigin_(requestOrigin, allowedOrigins) {
   if (requestOrigin && Array.isArray(allowedOrigins) && allowedOrigins.includes(requestOrigin)) {
     return requestOrigin;
   }
-  return (allowedOrigins && allowedOrigins[0]) || '';
+  return '';
 }
 
-export function buildCorsHeaders_(requestOrigin, allowedOrigins) {
-  const origin = resolveCorsOrigin_(requestOrigin, allowedOrigins);
+// 把算出來的 corsHeaders／X-Access-Guard 蓋到一個既有的 Headers 物件上（就地修改並回傳）。
+// 2026-11-30 修正輪踩過的坑：routeRequest_() 回來的 Response 可能已經帶著 json() 用靜態
+// CORS_HEADERS 組出來的舊 'Access-Control-Allow-Origin: *'。CORS_RESTRICT=on 且來源不在白
+// 名單時，新算出來的 corsHeaders 故意不含這個 key（代表「不給」）；如果只用 forEach 去 set
+// 新值，沒有這個 key 的狀況下舊的 '*' 會原封不動留著，等於白限制了——所以一定要先刪掉舊值，
+// 再視新算出來的 corsHeaders 有沒有這個 key 決定要不要補回去。獨立成函式方便測試（headers
+// 參數需要是真的 Headers 實例，不是 plain object，才有 delete/set/get 可用）。
+export function applyGuardResponseHeaders_(headers, corsHeaders, guardOutcome) {
+  headers.delete('Access-Control-Allow-Origin');
+  Object.entries(corsHeaders).forEach(([k, v]) => headers.set(k, v));
+  if (guardOutcome) headers.set(ACCESS_GUARD_RESPONSE_HEADER_, guardOutcome);
+  return headers;
+}
+
+export function buildCorsHeaders_(requestOrigin, allowedOrigins, opts) {
+  const corsRestrict = !!(opts && opts.corsRestrict);
+  const maxAgeSeconds = (opts && opts.maxAgeSeconds) || 86400;
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': `Content-Type, ${ACCESS_KEY_HEADER_}`,
+    'Access-Control-Expose-Headers': ACCESS_GUARD_RESPONSE_HEADER_,
+    'Access-Control-Max-Age': String(maxAgeSeconds),
     'Content-Type': 'application/json',
   };
+  if (!corsRestrict) {
+    headers['Access-Control-Allow-Origin'] = '*';
+    return headers;
+  }
+  const origin = resolveCorsOrigin_(requestOrigin, allowedOrigins);
   if (origin) headers['Access-Control-Allow-Origin'] = origin;
   return headers;
 }
