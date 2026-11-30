@@ -23,6 +23,14 @@ import {
   validateCsvHeader_,
   groupOrdersForTimeline_,
 } from './order-csv-reader.js';
+import {
+  ACCESS_KEY_HEADER_,
+  ACCESS_GUARD_RESPONSE_HEADER_,
+  DEFAULT_ALLOWED_ORIGIN_,
+  evaluateAccessGuard_,
+  buildAllowedOriginList_,
+  buildCorsHeaders_,
+} from './worker-access-guard.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_MODEL_PRO = 'gemini-3.5-flash-lite';
@@ -36,6 +44,11 @@ const GEMINI_URL_PRO = `https://generativelanguage.googleapis.com/v1beta/models/
 // 這份試算表沒有開「知道連結的人可檢視」（跟其他 SHEET_* 不同），gviz 直接讀會是登入頁，
 // 改用它自己的 doGet API（已經是 FIELD 對應好的 JSON，含 stage/stageDate），密碼走 wrangler secret：SCREENING_API_TOKEN
 
+// 2026-11-30（feature/worker-access-guard）：這裡的 Access-Control-Allow-Origin 不再是真正生效的
+// 值——json()／各處直接用 CORS_HEADERS 組 Response 的地方，最後都會在 fetch() 的單一出口被
+// withGuardHeaders_() 蓋掉 Access-Control-Allow-* 跟 Content-Type（蓋成依請求 Origin 算出來的
+// 限制值，見 worker-access-guard.js 的 buildCorsHeaders_）。這個常數留著只是給 Content-Type
+// 之類沒被蓋掉前的預設值用，Allow-Origin 的 '*' 不會真的被送出去。
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
@@ -98,16 +111,72 @@ const CORS_HEADERS = {
 // ============================================================
 // 路由
 // ============================================================
+//
+// 【存取保護（feature/worker-access-guard，2026-11-30）】
+// 每台裝置存取金鑰 + CORS 限制，先觀察後強制。判斷邏輯都在 worker-access-guard.js（純函式，
+// 已有獨立單元測試），這裡只負責：算出這次請求的 CORS 標頭、跑一次 evaluateAccessGuard_()、
+// 依結果決定要不要擋，最後把 CORS 標頭跟 X-Access-Guard 標頭蓋到實際回應上——不管回應是正常
+// 路由結果、401、還是 500 錯誤，都走 withGuardHeaders_() 這一個出口蓋標頭，不用去改散落在
+// routeRequest_() 裡每一個 handler／json() 呼叫。
+//   env.ACCESS_GUARD_MODE：off／observe（預設）／enforce，見 worker-access-guard.js 檔頭註解
+//   env.ACCESS_KEY：wrangler secret，比對用，不出現在程式/commit/日誌
+//   env.ALLOWED_ORIGIN：CORS 允許來源，預設 DEFAULT_ALLOWED_ORIGIN_（GitHub Pages 正式網域）
+//   env.DEV_ALLOWED_ORIGIN：另外允許一個本機開發來源（例如 http://localhost:3000），不設就不開放
 export default {
   async fetch(request, env, ctx) {
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { headers: CORS_HEADERS });
-    }
-
     const url = new URL(request.url);
     const path = url.pathname;
+    const requestOrigin = request.headers.get('Origin');
+    const allowedOrigins = buildAllowedOriginList_(env.ALLOWED_ORIGIN || DEFAULT_ALLOWED_ORIGIN_, env.DEV_ALLOWED_ORIGIN);
+    const corsHeaders = buildCorsHeaders_(requestOrigin, allowedOrigins);
+
+    function withGuardHeaders_(resp, guardOutcome) {
+      const headers = new Headers(resp.headers);
+      Object.entries(corsHeaders).forEach(([k, v]) => headers.set(k, v));
+      if (guardOutcome) headers.set(ACCESS_GUARD_RESPONSE_HEADER_, guardOutcome);
+      return new Response(resp.body, { status: resp.status, headers });
+    }
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { headers: corsHeaders });
+    }
+
+    const guard = evaluateAccessGuard_({
+      mode: env.ACCESS_GUARD_MODE,
+      method: request.method,
+      path,
+      providedKey: request.headers.get(ACCESS_KEY_HEADER_),
+      expectedKey: env.ACCESS_KEY,
+    });
+
+    if (guard.outcome === 'missing' || guard.outcome === 'wrong') {
+      // 只記錄結果跟路徑/模式，絕不印金鑰內容（含 providedKey／expectedKey）。
+      console.log(`[access-guard] outcome=${guard.outcome} mode=${guard.mode} path=${path} method=${request.method}`);
+    }
+
+    if (guard.shouldBlock) {
+      return withGuardHeaders_(json({ error: '缺少或錯誤的存取金鑰（X-Access-Key）' }, 401), guard.outcome);
+    }
 
     try {
+      const response = await routeRequest_(request, env, ctx, path);
+      return withGuardHeaders_(response, guard.outcome);
+    } catch (err) {
+      console.error('Worker error:', err);
+      return withGuardHeaders_(json({ error: err.message }, 500), guard.outcome);
+    }
+  },
+
+  // Plan C 預熱：wrangler.toml 的 cron trigger 排程呼叫這支（平日台灣時間 07:00）。直接呼叫內部
+  // 函式，不經過 fetch()，不受上面的存取保護影響。
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(warmPlannerCaches_(env, ctx));
+  },
+};
+
+// fetch() 的實際路由分派——跟改動前的內容一模一樣，只是從 fetch() 內的大 try 區塊搬出來變成
+// 獨立函式，讓 fetch() 本身可以在呼叫前後做存取保護/CORS 的共同處理（見上方註解）。
+async function routeRequest_(request, env, ctx, path) {
       if (path === '/health') {
         return json({ ok: true, model: GEMINI_MODEL, time: new Date().toISOString() });
       }
@@ -406,18 +475,7 @@ export default {
       }
 
       return json({ error: '找不到這個 endpoint' }, 404);
-
-    } catch (err) {
-      console.error('Worker error:', err);
-      return json({ error: err.message }, 500);
-    }
-  },
-
-  // Plan C 預熱：wrangler.toml 的 cron trigger 排程呼叫這支（平日台灣時間 07:00）。
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(warmPlannerCaches_(env, ctx));
-  },
-};
+}
 
 // ============================================================
 // Plan C 預熱（2026-11-04）：排程觸發時把 /api/plan、/api/week、/api/followups 會用到的全部

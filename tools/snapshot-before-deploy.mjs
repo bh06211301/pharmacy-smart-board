@@ -13,11 +13,15 @@ import path from 'node:path';
 if (process.argv.slice(2).length > 0) {
   console.log(`用法：node tools/snapshot-before-deploy.mjs
 不接受任何參數（含 --help/-h）。偵測到參數就只印這段說明、不送任何請求、不寫檔。
-環境變數 SMARTROUTE_WORKER_BASE 可覆蓋預設的 Worker base URL。`);
+環境變數 SMARTROUTE_WORKER_BASE 可覆蓋預設的 Worker base URL。
+環境變數 SMARTROUTE_ACCESS_KEY（2026-11-30 新增）：Worker 存取保護（見 worker-access-guard.js）
+enforce 模式上線後，這支腳本要帶這個環境變數才能繼續打通；observe/off 模式下不需要設定，
+沒設也完全不影響這支腳本原本的行為。`);
   process.exit(0);
 }
 
 const BASE = process.env.SMARTROUTE_WORKER_BASE || 'https://still-meadow-0efd.bh06211301.workers.dev';
+const ACCESS_KEY = process.env.SMARTROUTE_ACCESS_KEY || '';
 const OUT_DIR = path.join(process.cwd(), 'tools', 'snapshots', 'before');
 const STORES = ['C074', 'C070', 'C037']; // C037 是已知含11碼訂單編號的店
 
@@ -28,7 +32,8 @@ function tsStamp_() {
 }
 
 async function fetchJson_(urlPath) {
-  const res = await fetch(`${BASE}${urlPath}`);
+  const headers = ACCESS_KEY ? { 'X-Access-Key': ACCESS_KEY } : {};
+  const res = await fetch(`${BASE}${urlPath}`, { headers });
   const text = await res.text();
   let json;
   try { json = JSON.parse(text); } catch { json = { __parseError: true, raw: text.slice(0, 500) }; }
