@@ -177,6 +177,39 @@ function fv2IsDiscontinued_(orders, returns, productId) {
   return !(lastOrder && lastOrder > discDate);
 }
 
+// ---- 複製自 field-v2.html 的提醒規則（分支7：feature/shelf-expiry-reminder）----
+const FV2_REMINDER_MONTHS_THRESHOLD_ = 4;
+function fv2CalendarMonthsBetween_(todayIso, lastDateIso) {
+  const today = new Date(todayIso + 'T00:00:00');
+  const last = new Date(lastDateIso + 'T00:00:00');
+  let months = (today.getFullYear() - last.getFullYear()) * 12 + (today.getMonth() - last.getMonth());
+  if (today.getDate() < last.getDate()) {
+    const lastDayOfTodayMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+    if (today.getDate() !== lastDayOfTodayMonth) months -= 1;
+  }
+  return months;
+}
+function fv2LatestObservationDate_(existingRecords, productId) {
+  let latest = null;
+  (existingRecords || []).forEach(r => {
+    if (r.productId === productId && (r.source === '實看' || r.source === '手動指定')) {
+      const d = fv2NormalizeDateForCompare_(r.recordDate);
+      if (!latest || d > latest) latest = d;
+    }
+  });
+  return latest;
+}
+function fv2NeedsExpiryReminder_(orders, returns, existingRecords, productId, todayIso, monthsThreshold) {
+  if (fv2IsDiscontinued_(orders, returns, productId)) return false;
+  const lastOrderDate = fv2LastOrderDate_(orders, productId);
+  if (!lastOrderDate) return false;
+  const threshold = monthsThreshold == null ? FV2_REMINDER_MONTHS_THRESHOLD_ : monthsThreshold;
+  if (fv2CalendarMonthsBetween_(todayIso, lastOrderDate) < threshold) return false;
+  const obsDate = fv2LatestObservationDate_(existingRecords, productId);
+  if (!obsDate) return true;
+  return obsDate < lastOrderDate;
+}
+
 // ---- 複製自 field-v2.html 的同品名分組 ----
 function fv2GroupProductsByName_(products) {
   const byName = {};
@@ -214,6 +247,7 @@ function fv2BuildShelfExpiryRows_(products, orders, returns, existingRecords, to
       lastRecord: current,
       currentExpiry: current ? current.expiryYearMonth : null,
       isNearExpiry: current ? fv2IsNearExpiry_(current.expiryYearMonth, todayIso) : false,
+      needsCheck: fv2NeedsExpiryReminder_(orders, returns, existingRecords, p.productId, todayIso),
     };
     (fv2IsDiscontinued_(orders, returns, p.productId) ? discontinued : active).push(row);
   });
@@ -230,6 +264,7 @@ function fv2ApplyShelfExpiryFilter_(rows, filter) {
   if (filter === 'unrecorded') return rows.filter(r => !r.isRecorded);
   if (filter === 'recorded') return rows.filter(r => r.isRecorded);
   if (filter === 'nearexpiry') return rows.filter(r => !!r.lastRecord && r.isNearExpiry);
+  if (filter === 'needcheck') return rows.filter(r => r.needsCheck);
   return rows;
 }
 function fv2ShelfExpiryProgress_(rows) {
@@ -704,6 +739,28 @@ assertEqual('空陣列回傳空陣列', fv2GroupProductsByName_([]), []);
   assertEqual('未記錄篩選（今天沒記，即使之前記過快到期的也算未記錄）', fv2ApplyShelfExpiryFilter_(rows, 'unrecorded').map(r => r.productId), ['P1', 'P4']);
   assertEqual('已記錄篩選（今天記的）', fv2ApplyShelfExpiryFilter_(rows, 'recorded').map(r => r.productId), ['P2', 'P3']);
   assertEqual('快到期篩選：看目前有效效期近不近，跟今天有沒有記無關（P4今天沒記但快到期也要出現）', fv2ApplyShelfExpiryFilter_(rows, 'nearexpiry').map(r => r.productId), ['P2', 'P4']);
+}
+
+// ==================== 「該檢查」篩選（分支7，提醒）＋ fv2BuildShelfExpiryRows_ 整合 ====================
+{
+  const rows = [
+    { productId: 'P1', needsCheck: false },
+    { productId: 'P2', needsCheck: true },
+    { productId: 'P3', needsCheck: true },
+  ];
+  assertEqual('該檢查篩選只留needsCheck=true', fv2ApplyShelfExpiryFilter_(rows, 'needcheck').map(r => r.productId), ['P2', 'P3']);
+}
+{
+  const products = [{ productId: 'P1', productName: 'A', feature: '' }, { productId: 'P2', productName: 'B', feature: '' }];
+  const orders = [
+    { productId: 'P1', date: '2026-01-01' }, // 超過門檻月數、沒有記錄 → 該檢查
+    { productId: 'P2', date: '2026-11-20' }, // 剛叫貨 → 不該檢查
+  ];
+  const { active } = fv2BuildShelfExpiryRows_(products, orders, [], [], '2026-11-30');
+  const p1 = active.find(r => r.productId === 'P1');
+  const p2 = active.find(r => r.productId === 'P2');
+  assertEqual('fv2BuildShelfExpiryRows_整合：超過門檻且沒記錄的 needsCheck=true', p1.needsCheck, true);
+  assertEqual('fv2BuildShelfExpiryRows_整合：剛叫貨的 needsCheck=false', p2.needsCheck, false);
 }
 
 // ==================== 進度 ====================

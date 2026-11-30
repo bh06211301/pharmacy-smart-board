@@ -360,6 +360,7 @@
         <span class="chip selected" data-value="unrecorded">未記錄</span>
         <span class="chip" data-value="recorded">已記錄</span>
         <span class="chip" data-value="nearexpiry">快到期</span>
+        <span class="chip" data-value="needcheck">該檢查</span>
       </div>
 
       <div id="shelf-expiry-list" style="display:flex;flex-direction:column;gap:var(--sr-space-3);margin-top:var(--sr-space-4)"></div>
@@ -1595,6 +1596,7 @@ async function fv2RenderArrive(storeId) {
         ${detail.phone ? `<button class="btn" style="margin-top:var(--sr-space-4)" onclick="location.href='tel:${escapeHtml_(detail.phone)}'">📞 打電話</button>` : ''}
         ${fv2StoreMeta_(storeId).ph ? `<button class="btn" style="margin-top:var(--sr-space-2)" data-record-location="${escapeHtml_(storeId)}">📍 記錄這家位置</button>` : ''}
         ${fv2StoreMeta_(storeId).ph ? `<button class="btn" style="margin-top:var(--sr-space-2)" data-open-shelf-expiry="${escapeHtml_(storeId)}">📦 店端效期</button>` : ''}
+        <div id="arrive-expiry-reminder"></div>
       </div>
       ${fv2FixedInfoCardHtml_(detail)}
       <div class="card">
@@ -1611,10 +1613,41 @@ async function fv2RenderArrive(storeId) {
         ${visits.length ? visits.map(v => `<div class="store-meta">${escapeHtml_(v.date)} · ${escapeHtml_(v.purpose)} · ${escapeHtml_(v.content).slice(0, 40)}</div>`).join('') : '<div class="store-meta">還沒有拜訪紀錄</div>'}
       </div>
       <button class="btn" id="arrive-ai-brief">🤖 AI 拜訪前簡報</button>`;
+    if (fv2StoreMeta_(storeId).ph) fv2LoadArriveExpiryReminderCount_(storeId); // 不擋這個畫面先渲染，純資訊，載入失敗靜默不顯示
   } catch (e) {
     body.innerHTML = `<div class="center-note">讀取失敗：${escapeHtml_(e.message)}</div>`;
   }
 }
+// ---- 效期提醒（分支7）：到店頁加一行「效期提醒：N 個產品該看效期」，純資訊顯示，不自動
+// 排程、不寫入；重用既有 /pharmacy-profile、/shelf-expiry（跟店端效期畫面同一套讀取/測試模式
+// 判斷），不新增寫入路徑。進畫面後才另外載入，不擋這個畫面先顯示；失敗靜默不顯示。----
+async function fv2LoadArriveExpiryReminderCount_(storeId) {
+  try {
+    const [profileRes, existingRes] = await Promise.all([
+      fetch(`${WORKER}/pharmacy-profile?pharmacy=${encodeURIComponent(storeId)}`).then(r => r.json()).catch(() => ({ orders: [], returns: [] })),
+      fetch(`${WORKER}/shelf-expiry?pharmacy=${encodeURIComponent(storeId)}${IS_TEST_MODE ? '&sheetName=' + encodeURIComponent(fv2ShelfExpirySheetName_()) : ''}`).then(r => r.json()).catch(() => ({ records: [] })),
+    ]);
+    if (FV2.currentStoreId !== storeId) return; // 載入期間使用者已經換店，不要套用到別家店畫面
+    const orders = profileRes.orders || [], returns = profileRes.returns || [], existingRecords = existingRes.records || [];
+    const todayIso = todayStr_();
+    const productIds = new Set(orders.map(o => o.productId).filter(Boolean));
+    let count = 0;
+    productIds.forEach(pid => { if (fv2NeedsExpiryReminder_(orders, returns, existingRecords, pid, todayIso)) count++; });
+    const el = document.getElementById('arrive-expiry-reminder');
+    if (!el) return;
+    el.innerHTML = count > 0
+      ? `<button class="btn" style="margin-top:var(--sr-space-2)" id="arrive-expiry-reminder-btn" data-store-id="${escapeHtml_(storeId)}">⏰ 效期提醒：${count} 個產品該看效期</button>`
+      : '';
+  } catch (e) {
+    console.log('[field-v2] 效期提醒計算失敗（不影響其他功能，靜默不顯示）：', e.message);
+  }
+}
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('#arrive-expiry-reminder-btn');
+  if (!btn) return;
+  fv2SetShelfExpiryFilter_('needcheck');
+  fv2OpenShelfExpiry_(btn.dataset.storeId);
+});
 document.getElementById('arrive-record-btn').addEventListener('click', () => fv2DoRecord_(FV2.currentStoreId));
 document.getElementById('record-customer-shelf-expiry-btn').addEventListener('click', () => fv2OpenShelfExpiry_(FV2.currentStoreId));
 
@@ -1792,6 +1825,42 @@ function fv2IsDiscontinued_(orders, returns, productId) {
   return !(lastOrder && lastOrder > discDate);
 }
 
+// ---- 提醒規則 v1（分支7，門檻皆為可調常數）：跟 shelf-expiry-logic.js 的 needsExpiryReminder
+// 同一套邏輯（field-v2.html 沒有 module export，複製一份進來，改規則時兩邊要同步更新）。
+// 一個「店-產品」要提醒，需同時符合：(1) 不是已停進 (2) 最近一次叫貨距今 >= 門檻月數
+// (3) 該產品「最新實看（含手動指定）記錄」早於最近一次叫貨日，或完全沒有實看記錄。----
+const FV2_REMINDER_MONTHS_THRESHOLD_ = 4;
+function fv2CalendarMonthsBetween_(todayIso, lastDateIso) {
+  const today = new Date(todayIso + 'T00:00:00');
+  const last = new Date(lastDateIso + 'T00:00:00');
+  let months = (today.getFullYear() - last.getFullYear()) * 12 + (today.getMonth() - last.getMonth());
+  if (today.getDate() < last.getDate()) {
+    const lastDayOfTodayMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+    if (today.getDate() !== lastDayOfTodayMonth) months -= 1;
+  }
+  return months;
+}
+function fv2LatestObservationDate_(existingRecords, productId) {
+  let latest = null;
+  (existingRecords || []).forEach(r => {
+    if (r.productId === productId && (r.source === '實看' || r.source === '手動指定')) {
+      const d = fv2NormalizeDateForCompare_(r.recordDate);
+      if (!latest || d > latest) latest = d;
+    }
+  });
+  return latest;
+}
+function fv2NeedsExpiryReminder_(orders, returns, existingRecords, productId, todayIso, monthsThreshold) {
+  if (fv2IsDiscontinued_(orders, returns, productId)) return false;
+  const lastOrderDate = fv2LastOrderDate_(orders, productId);
+  if (!lastOrderDate) return false;
+  const threshold = monthsThreshold == null ? FV2_REMINDER_MONTHS_THRESHOLD_ : monthsThreshold;
+  if (fv2CalendarMonthsBetween_(todayIso, lastOrderDate) < threshold) return false;
+  const obsDate = fv2LatestObservationDate_(existingRecords, productId);
+  if (!obsDate) return true;
+  return obsDate < lastOrderDate;
+}
+
 // ---- 縮圖（2026-11-30 修正）----
 // 原本用 `hidden` 屬性暫時隱藏 <img>，但 hidden=display:none，瀏覽器的 loading="lazy"
 // intersection 判斷不會把 display:none 的元素當成「可能進入可視範圍」，圖片永遠不會真的發
@@ -1896,6 +1965,8 @@ function fv2BuildShelfExpiryRows_(products, orders, returns, existingRecords, to
       lastRecord: current,
       currentExpiry: current ? current.expiryYearMonth : null,
       isNearExpiry: current ? fv2IsNearExpiry_(current.expiryYearMonth, todayIso) : false,
+      // 「該檢查」提醒（分支7）：純資訊顯示，不影響其他欄位、不寫入任何資料。
+      needsCheck: fv2NeedsExpiryReminder_(orders, returns, existingRecords, p.productId, todayIso),
     };
     (fv2IsDiscontinued_(orders, returns, p.productId) ? discontinued : active).push(row);
   });
@@ -1915,6 +1986,7 @@ function fv2ApplyShelfExpiryFilter_(rows, filter) {
   if (filter === 'unrecorded') return rows.filter(r => !r.isRecorded);
   if (filter === 'recorded') return rows.filter(r => r.isRecorded);
   if (filter === 'nearexpiry') return rows.filter(r => !!r.lastRecord && r.isNearExpiry);
+  if (filter === 'needcheck') return rows.filter(r => r.needsCheck);
   return rows;
 }
 // ---- 進度：已記錄／總數（分母不含已停進，跟主清單一致）----
@@ -2075,7 +2147,7 @@ function fv2ShelfRowExpiryButtonsHtml_(row, label) {
 function fv2ShelfRowHtml_(row) {
   const label = fv2ProductDisplayLabel_(row.productName, row.feature);
   return `<div class="card shelf-row" data-row-product="${escapeHtml_(row.productId)}">
-    <div class="store-meta" style="display:flex;align-items:center;gap:var(--sr-space-3)">${fv2ProductPhotoHtml_(row.productId)}<b>${escapeHtml_(label)}</b>${row.isNearExpiry ? ' <span class="tag warn">快到期</span>' : ''}</div>
+    <div class="store-meta" style="display:flex;align-items:center;gap:var(--sr-space-3)">${fv2ProductPhotoHtml_(row.productId)}<b>${escapeHtml_(label)}</b>${row.isNearExpiry ? ' <span class="tag warn">快到期</span>' : ''}${row.needsCheck ? ' <span class="tag warn">該檢查</span>' : ''}</div>
     <div class="btn-row" style="margin-top:var(--sr-space-3);flex-wrap:wrap">${fv2ShelfRowExpiryButtonsHtml_(row, label)}</div>
   </div>`;
 }
@@ -2088,6 +2160,7 @@ function fv2ShelfGroupHtml_(group, filter, todayIso) {
       isRecorded: fv2HasRecordToday_(fv2ShelfExpiryExisting_, m.productId, todayIso),
       lastRecord: current, currentExpiry: current ? current.expiryYearMonth : null,
       isNearExpiry: current ? fv2IsNearExpiry_(current.expiryYearMonth, todayIso) : false,
+      needsCheck: fv2NeedsExpiryReminder_(fv2ShelfExpiryOrders_, fv2ShelfExpiryReturns_, fv2ShelfExpiryExisting_, m.productId, todayIso),
     };
   });
   const done = members.filter(m => m.isRecorded).length;
@@ -2103,11 +2176,15 @@ function fv2ShelfGroupHtml_(group, filter, todayIso) {
 function fv2RenderRowList_(elId, rows, filter, todayIso, allowGroup) {
   const el = document.getElementById(elId);
   if (!rows.length) { el.innerHTML = '<div class="center-note">沒有符合的產品</div>'; return; }
-  if (!allowGroup) { el.innerHTML = fv2SortShelfExpiryRows_(fv2ApplyShelfExpiryFilter_(rows, filter)).map(fv2ShelfRowHtml_).join(''); return; }
-  const grouped = fv2GroupProductsByName_(rows.map(r => ({ productId: r.productId, productName: r.productName, feature: r.feature })));
+  // 「該檢查」依最近叫貨時間排序（最久沒叫貨、最需要檢查的排前面）；其他篩選維持原有順序不動。
+  const orderedRows = filter === 'needcheck'
+    ? rows.slice().sort((a, b) => (a.lastOrderDate || '').localeCompare(b.lastOrderDate || ''))
+    : rows;
+  if (!allowGroup) { el.innerHTML = fv2SortShelfExpiryRows_(fv2ApplyShelfExpiryFilter_(orderedRows, filter)).map(fv2ShelfRowHtml_).join(''); return; }
+  const grouped = fv2GroupProductsByName_(orderedRows.map(r => ({ productId: r.productId, productName: r.productName, feature: r.feature })));
   const html = grouped.map(g => {
     if (g.type === 'single') {
-      const row = rows.find(r => r.productId === g.row.productId);
+      const row = orderedRows.find(r => r.productId === g.row.productId);
       const visible = fv2ApplyShelfExpiryFilter_([row], filter);
       return visible.length ? fv2ShelfRowHtml_(row) : '';
     }
@@ -2162,6 +2239,12 @@ document.getElementById('shelf-expiry-filter-chips').addEventListener('click', (
   fv2ShelfExpiryFilter_ = clicked.dataset.value;
   fv2RenderShelfExpiryList_();
 });
+// 從到店頁「效期提醒」點進來時，用這支程式化套用篩選（不是使用者點chip，所以要自己同步
+// chip的視覺選取狀態，不能只靠一般chip點擊委派）。
+function fv2SetShelfExpiryFilter_(value) {
+  fv2ShelfExpiryFilter_ = value;
+  document.querySelectorAll('#shelf-expiry-filter-chips .chip').forEach(c => c.classList.toggle('selected', c.dataset.value === value));
+}
 // 來源切換：記住選擇，同畫面存續期間套用到下一次記錄。
 document.getElementById('shelf-expiry-manual-source-chips')?.addEventListener('click', (e) => {
   const clicked = e.target.closest('.chip');
