@@ -136,3 +136,85 @@ export function pickCurrentRecord(records) {
     return ad < bd ? 1 : (ad > bd ? -1 : 0);
   })[0];
 }
+
+// ============================================================
+// 分支7（提醒，2026-11-30）：純函式，不碰 DOM／網路。
+// 跟 field-v2.html 的 fv2NormalizeDateForCompare_／fv2IsDiscontinued_ 是同一套邏輯，刻意
+// 複製一份進這個共用模組而不是改成互相 import——field-v2.html 是單一大檔沒有 module
+// export，這裡複製貼上跟 tools/test-shelf-expiry-ui.mjs 的既有慣例一致；改動任一邊的規則時
+// 兩邊都要同步更新。
+// ============================================================
+
+// orders[].date 是補零 'YYYY-MM-DD'，returns[].date 是未補零 'YYYY/M/D'——直接字串比大小在
+// 跨月/跨年時會比錯，兩邊都先正規化成補零 'YYYY-MM-DD' 才能正確比較。格式不明的字串原樣傳回，
+// 不拋錯、不猜；空值/undefined 回傳空字串。
+export function normalizeDateForCompare_(raw) {
+  const s = String(raw || '').trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!m) m = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (!m) return s;
+  return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+}
+
+function lastDiscontinuedReturnDate_(returns, productId) {
+  let latest = null;
+  (returns || []).forEach(ret => {
+    (ret.items || []).forEach(item => {
+      if (item.productId === productId && item.reason === '停售' && ret.date) {
+        const d = normalizeDateForCompare_(ret.date);
+        if (!latest || d > latest) latest = d;
+      }
+    });
+  });
+  return latest;
+}
+
+function lastOrderDateForProduct_(orders, productId) {
+  let latest = null;
+  (orders || []).forEach(o => {
+    if (o && o.productId === productId && o.date) {
+      const d = normalizeDateForCompare_(o.date);
+      if (!latest || d > latest) latest = d;
+    }
+  });
+  return latest;
+}
+
+// 已停進判斷（使用者核准規則，跟 field-v2.html 的 fv2IsDiscontinued_ 同一套）：該產品最近一次
+// 「退貨原因=停售」之後沒有再叫過貨，才算已停進；停售後又叫貨＝回頭進貨，不算停進；其他退貨
+// 原因（庫存調整、換效期）不影響，只精確比對「停售」這個字串。
+export function isProductDiscontinued_(orders, returns, productId) {
+  const discDate = lastDiscontinuedReturnDate_(returns, productId);
+  if (!discDate) return false;
+  const lastOrder = lastOrderDateForProduct_(orders, productId);
+  return !(lastOrder && lastOrder > discDate);
+}
+
+// 提醒規則 v1（門檻皆為可調常數）：一個「店-產品」要提醒，需同時符合——
+// 1. 該產品仍在架上（不是「已停進」）
+// 2. 最近一次叫貨距今 >= monthsThreshold 個月
+// 3. 該店該產品「最新實看（含手動指定）記錄」早於最近一次叫貨日期，或完全沒有實看記錄
+// 規則2、3直接重用 needsExpiryCheck（既有函式，邏輯完全一致，不重寫一份）；這裡只負責：
+// (a) 先做規則1的已停進排除 (b) 把 existingRecords 篩成「只看實看/手動指定」再用
+// pickCurrentRecord 取「最新那一筆」餵給 needsExpiryCheck 當 latestObservation。
+// orders/returns 是 /pharmacy-profile 既有形狀；existingRecords 是 /shelf-expiry 既有形狀
+// （欄位 recordDate，不是 date，這裡做轉換，呼叫端不用自己轉）。
+export const FV2_REMINDER_MONTHS_THRESHOLD_ = 4;
+// ⚠️ 此函式與 field-v2.html 的 fv2NeedsExpiryReminder_ 邏輯需同步修改——field-v2.html 沒有
+// module export，那邊是複製貼上的版本，兩邊規則分家會導致同一個「店-產品」在到店頁跟店端
+// 效期畫面判斷出不同的提醒結果。
+export function needsExpiryReminder({ orders = [], returns = [], existingRecords = [], productId, today, monthsThreshold = FV2_REMINDER_MONTHS_THRESHOLD_ } = {}) {
+  if (!productId || !today) return false;
+  if (isProductDiscontinued_(orders, returns, productId)) return false;
+
+  const lastDeliveryDate = lastOrderDateForProduct_(orders, productId);
+  if (!lastDeliveryDate) return false; // 沒叫過這個產品，沒有「該檢查」的基準日期
+
+  const observations = (existingRecords || [])
+    .filter(r => r && r.productId === productId && (r.source === '實看' || r.source === '手動指定'))
+    .map(r => ({ ...r, date: normalizeDateForCompare_(r.recordDate != null ? r.recordDate : r.date) }));
+  const current = pickCurrentRecord(observations);
+  const latestObservation = current ? { date: current.date } : null;
+
+  return needsExpiryCheck({ today, lastDeliveryDate, monthsThreshold, latestObservation });
+}
