@@ -33,6 +33,11 @@ import {
   normalizeCorsRestrict_,
   applyGuardResponseHeaders_,
 } from './worker-access-guard.js';
+import {
+  findLatestStageHistoryEventForStore_,
+  buildUndoneSummary_,
+  runFunnelUndo_,
+} from './funnel-undo-logic.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_MODEL_PRO = 'gemini-3.5-flash-lite';
@@ -395,6 +400,11 @@ async function routeRequest_(request, env, ctx, path) {
       // ★ A10「記結果」：advance/drop/keep/confirmed
       if (path === '/api/funnel/result' && request.method === 'POST') {
         return await handleFunnelResult(request, env, ctx);
+      }
+
+      // ★ A10「撤銷上一筆記結果」（分支 feature/funnel-undo，2026-12-01）：見 handleFunnelUndo 註解
+      if (path === '/api/funnel/undo' && request.method === 'POST') {
+        return await handleFunnelUndo(request, env, ctx);
       }
 
       // ★ A5 本週：7 天概況（跑哪區/已確定路線/日曆事件）＋這週要做的（逾期客戶/待追蹤/請款待收）
@@ -5674,6 +5684,95 @@ async function handleFunnelResult(request, env, ctx) {
   }, 502);
 }
 
+// 呼叫 new-pharmacy-screening 的 doPost 做「撤銷」（stageAction:'revert'）：targetStage 是要改回
+// 的開發中階段，expectedStage 是「目前應該要是的階段」給 GAS 端核對（見 Code.gs
+// computeRevertStage_，不符就拒絕，避免畫面資料過期時覆蓋掉別的操作）。stageDate 可選，沒有
+// 就不傳，GAS 端維持「進入階段日期」現值不動，不會塞進今天的日期（那樣是錯的）。
+async function callScreeningRevertAction_(storeId, targetStage, expectedStage, stageDate, env) {
+  if (!env.SCREENING_API_TOKEN) return { ok: false, error: '缺少 SCREENING_API_TOKEN（wrangler secret 未設定）' };
+  try {
+    const patch = { stageAction: 'revert', targetStage, expectedStage };
+    if (stageDate) patch.stageDate = stageDate;
+    const res = await fetch(env.SCREENING_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: env.SCREENING_API_TOKEN, id: storeId, patch }),
+      redirect: 'follow',
+    });
+    const text = await res.text();
+    let data; try { data = JSON.parse(text); } catch (e) { data = null; }
+    if (data && data.ok) {
+      if (env.TODOS_KV) await env.TODOS_KV.delete('screening:rows').catch(() => {});
+      return { ok: true, stage: data.stage };
+    }
+    return { ok: false, error: (data && data.error) || `HTTP ${res.status}（回應內容：${text.slice(0, 200)}）` };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
+// POST /api/funnel/undo：撤銷該店「最新一筆」階段歷程事件（A10 漏斗頁「撤銷」按鈕，分支
+// feature/funnel-undo，2026-12-01）。body: { storeId, requestId }。
+//
+// 寫入順序跟 handleFunnelResult 刻意反過來：這裡「先改篩選分頁、成功才刪階段歷程」——階段歷程
+// 是事實記錄，刪掉它等於「這件事沒發生過」，要先確認篩選分頁真的改回去了才能刪，不然會出現
+// 「歷程說已經撤銷，篩選分頁卻還停在轉正式」的半套狀態（跟 handleFunnelResult 先寫歷程、篩選
+// 分頁失敗才回滾互補，兩邊都是「先做風險較低、容易重試的那一步」）。
+//
+// requestId 冪等：用 Worker 端 TODOS_KV 記錄這個 requestId 目前處理到哪一步（key:
+// funnel_undo:<requestId>，TTL 1 小時——這是「補救重試」用途，使用者應該很快就會重試完成或
+// 人工介入，不需要像 GAS 端 withRequestDedup_ 的 6 小時那麼長），存 { eventId, fromStage,
+// toStage, customerId, screeningDone, historyDone }：
+//   historyDone=true              → 整個流程都做完了，直接回當初的結果，不重做，也不重新去找
+//                                    「最新事件」（這時候真正的最新事件可能已經是別的）。
+//   screeningDone=true/historyDone=false → 篩選分頁已經改過，只重試刪除階段歷程這一步，用記錄
+//                                    裡存的 eventId，不重新查「最新事件」。
+//   沒有記錄                       → 全新流程，依現在真正的最新事件重新判斷。
+// 不同 requestId（或沒帶 requestId）一律視為全新流程。
+async function handleFunnelUndo(request, env, ctx) {
+  const body = await request.json();
+  const { storeId, requestId } = body;
+  if (!storeId) return json({ error: '缺少 storeId' }, 400);
+  if (!env.SCREENING_API_TOKEN) return json({ error: '缺少 SCREENING_API_TOKEN（wrangler secret 未設定）' }, 500);
+
+  const kv = env.TODOS_KV;
+  const result = await runFunnelUndo_({
+    storeId, requestId,
+    kvGetState: async (key) => {
+      if (!kv) return null;
+      const raw = await kv.get(key);
+      return raw ? JSON.parse(raw) : null;
+    },
+    kvPutState: async (key, state) => {
+      if (!kv) return;
+      await kv.put(key, JSON.stringify(state), { expirationTtl: 3600 }).catch(() => {});
+    },
+    fetchHistoryRows: async () => {
+      // 不走 swrFetch_ 的快取（跟 verifyScreeningStage_ 同一個理由——撤銷這個操作本身就是在
+      // 核對/修正狀態，不能根據可能過期的快取資料做決定）。
+      const historyRows = env.SHEET_PLANNER ? await fetchGvizRows(env.SHEET_PLANNER, '階段歷程', env, ctx) : [];
+      return historyRows.map(r => ({
+        eventId: r.get('事件ID'), storeId: r.get('店代號'), storeName: r.get('店名'),
+        fromStage: r.get('從階段'), toStage: r.get('到階段'), date: r.get('日期'),
+        source: r.get('來源'), customerId: r.get('正式代號'),
+      }));
+    },
+    callScreeningRevert: (sId, targetStage, expectedStage, stageDate) =>
+      callScreeningRevertAction_(sId, targetStage, expectedStage, stageDate, env),
+    callDeleteHistory: async (eventId) => {
+      return fetch(env.GAS_VISIT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'deleteStageHistory', eventId, token: env.PLANNER_API_TOKEN }),
+        redirect: 'follow',
+      }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));
+    },
+    invalidateCaches: () => invalidateGvizCache_(env, env.SHEET_PLANNER, '階段歷程'),
+  });
+
+  return json(result.body, result.status);
+}
+
 // GET /api/funnel/overview：A10 頂部四個數字＋每欄卡片＋每欄轉換率。period: 30｜90｜ytd
 async function handleFunnelOverview(request, env, ctx) {
   const url = new URL(request.url);
@@ -5695,6 +5794,17 @@ async function handleFunnelOverview(request, env, ctx) {
   const devStages = ['發現', '初訪後', '二訪後'];
   const stages = PLANNER_CONFIG.newStoreStages;
 
+  // 2026-12-01（分支 feature/funnel-undo）：卡片的「撤銷」按鈕需要知道這家店最新一筆階段歷程
+  // 事件是什麼，才能決定按鈕要不要顯示、確認視窗文案怎麼寫。直接重用上面 Promise.all 已經抓好
+  // 的 stageHistoryRows 轉成 plain object 再查，不另外對 Worker 發一次請求（跟
+  // handleFunnelUndo() 需要的格式一致，刻意共用同一個轉換方式／同一支 findLatestStageHistory
+  // EventForStore_()，不是另外寫一份邏輯）。
+  const plainHistoryRowsForLastEvent_ = stageHistoryRows.map(h => ({
+    eventId: h.get('事件ID'), storeId: h.get('店代號'), storeName: h.get('店名'),
+    fromStage: h.get('從階段'), toStage: h.get('到階段'), date: h.get('日期'),
+    source: h.get('來源'), customerId: h.get('正式代號'),
+  }));
+
   const cards = screeningRows
     .filter(r => r.decision === '要去' && r.stage)
     .map(r => {
@@ -5702,11 +5812,13 @@ async function handleFunnelOverview(request, env, ctx) {
       const interval = PLANNER_CONFIG.stageIntervalDays[r.stage] || null;
       const daysSince = effectiveDate ? daysBetween(effectiveDate, now) : null;
       const ratio = (daysSince !== null && interval) ? Math.round((daysSince / interval) * 100) / 100 : null;
+      const latestEvent = findLatestStageHistoryEventForStore_(plainHistoryRowsForLastEvent_, r.id);
       return {
         id: r.id, name: r.name, city: r.city, district: r.district, address: r.address, stage: r.stage,
         daysSince, ratio, possiblyConverted: possiblyConvertedIds.has(r.id),
         dropReason: r.stage === '放棄' ? (r.dropReason || null) : null,
         customerId: r.stage === '轉正式' ? (convertedCustomerId[r.id] || null) : null,
+        lastEvent: latestEvent ? buildUndoneSummary_(latestEvent) : null,
       };
     });
 

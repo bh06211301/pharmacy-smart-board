@@ -51,6 +51,8 @@
   .sr-btn-sm { height: var(--sr-btn-h-sm); padding: 0 var(--sr-space-4); border-radius: var(--sr-radius-md); font-size: var(--sr-text-2xs); font-weight: var(--sr-weight-bold); cursor: pointer; font-family: var(--sr-font); background: var(--sr-bg); border: 1px solid var(--sr-ink); color: var(--sr-ink); }
   .sr-btn-sm:hover { background: var(--sr-bg-subtle); }
   .sr-btn-sm.primary { background: var(--sr-primary); border-color: var(--sr-primary); color: var(--sr-on-dark); }
+  /* 「撤銷」按鈕（分支 feature/funnel-undo）：不顯眼，不跟記結果／排進某天搶眼——低對比、無邊框色 */
+  .sr-btn-sm.subtle { border-color: var(--sr-line); color: var(--sr-ink-3); font-weight: var(--sr-weight-regular); }
   .empty-col-hint { font-size: var(--sr-text-xs); color: var(--sr-ink-3); text-align: center; padding: var(--sr-space-6) 0; }
 
   .empty-hint {
@@ -175,7 +177,17 @@ function conversionText(conv) {
 function cardHtml(c, stage) {
   const regionText = c.address || [c.city, c.district].filter(Boolean).join(' ') || '—';
 
-  // 轉正式／放棄是終點階段：不會再有下一步，不顯示倍數/下一步/操作按鈕，改顯示結果本身
+  // 撤銷按鈕（分支 feature/funnel-undo，2026-12-01）：只有這家店拿得到「最新一筆階段歷程事件」
+  // （c.lastEvent，/api/funnel/overview 附帶的，不是這裡另外打請求）才顯示；找不到就不顯示，
+  // 不猜測/不讓使用者點了才發現沒東西可以撤銷。按鈕故意用 .sr-btn-sm.subtle（低對比、不是
+  // primary/danger），因為「撤銷」不是這張卡片的主要操作，不該比記結果／排進某天搶眼。
+  const undoBtnHtml = c.lastEvent
+    ? `<button class="sr-btn-sm subtle" data-action="undo" data-id="${escapeHtml(c.id)}">撤銷</button>`
+    : '';
+
+  // 轉正式／放棄是終點階段：不會再有下一步，不顯示倍數/下一步/記結果按鈕，改顯示結果本身；
+  // 原本這裡完全沒有 card-actions（使用者這次任務的起因就是這裡沒有任何入口可以回頭），現在
+  // 補上只有「撤銷」一個按鈕的 card-actions。
   if (stage === '轉正式' || stage === '放棄') {
     const detail = stage === '轉正式'
       ? `正式代號：${c.customerId ? escapeHtml(c.customerId) : '—'}`
@@ -184,6 +196,7 @@ function cardHtml(c, stage) {
       <button class="card-name" data-action="open-drawer" data-id="${escapeHtml(c.id)}">${escapeHtml(c.name)}</button>
       <div class="card-meta">${escapeHtml(regionText)}</div>
       <div class="card-ratio">${detail}</div>
+      ${undoBtnHtml ? `<div class="card-actions">${undoBtnHtml}</div>` : ''}
     </div>`;
   }
 
@@ -203,6 +216,7 @@ function cardHtml(c, stage) {
       <button class="sr-btn-sm" data-action="schedule" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}">排進某天</button>
       <button class="sr-btn-sm primary" data-action="result" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}"
         data-stage="${escapeHtml(stage)}" data-can-advance="${canAdvance}" data-can-drop="${canDrop}" data-can-confirm="${canConfirm}">記結果</button>
+      ${undoBtnHtml}
     </div>
   </div>`;
 }
@@ -238,6 +252,55 @@ function renderBoard() {
         canAdvance: btn.dataset.canAdvance === 'true', canDrop: btn.dataset.canDrop === 'true',
         canConfirm: btn.dataset.canConfirm === 'true',
       });
+    });
+  });
+  root.querySelectorAll('[data-action="undo"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      // 撤銷只需要 id／name／lastEvent，dataset 只帶 id，從 overviewData 找回完整卡片資料
+      // （跟上面 result 按鈕同一個慣例）。lastEvent 一定存在才會有這顆按鈕（見 cardHtml()）。
+      const full = (overviewData.columns || []).flatMap(col => col.cards).find(x => x.id === btn.dataset.id);
+      if (!full || !full.lastEvent) return; // 理論上不會發生（按鈕本身就是靠 lastEvent 才畫出來的）
+      openUndoModal(full);
+    });
+  });
+}
+
+// ---------- 撤銷上一筆記結果：單一確認視窗，確認才送出（分支 feature/funnel-undo，2026-12-01） ----------
+function formatUndoConfirmText_(card) {
+  const ev = card.lastEvent;
+  const customerPart = ev.customerId ? `（正式代號：${ev.customerId}）` : '';
+  return `${card.name}：${ev.fromStage} → ${ev.toStage}${customerPart}，要撤銷並改回 ${ev.fromStage} 嗎？`;
+}
+function openUndoModal(card) {
+  const root = document.getElementById('modal-root');
+  root.innerHTML = `<div class="sr-modal-overlay" id="undo-overlay">
+    <div class="sr-modal">
+      <div class="sr-modal-title">撤銷上一筆記結果</div>
+      <div class="confirm-text">${escapeHtml(formatUndoConfirmText_(card))}</div>
+      <div class="sr-modal-actions">
+        <button class="sr-btn ghost" id="undo-cancel">取消</button>
+        <button class="sr-btn danger" id="undo-confirm">撤銷</button>
+      </div>
+      <div class="confirm-error" id="undo-error" hidden></div>
+    </div>
+  </div>`;
+  document.getElementById('undo-cancel').addEventListener('click', closeModal);
+  document.getElementById('undo-overlay').addEventListener('click', (e) => { if (e.target.id === 'undo-overlay') closeModal(); });
+  document.getElementById('undo-confirm').addEventListener('click', async (e) => {
+    const errEl = document.getElementById('undo-error');
+    errEl.hidden = true;
+    await withBusy(e.target, '撤銷中…', async () => {
+      try {
+        const resp = await post('/api/funnel/undo', { storeId: card.id, requestId: genRequestId() });
+        closeModal();
+        toast(`${card.name} 已撤銷，改回「${resp.stage}」`);
+        loadOverview(); // 立即重新整理漏斗資料，不用使用者自己重新整理頁面
+      } catch (err) {
+        // 失敗時不清空畫面、不關閉視窗——訊息直接顯示 err.message（worker.js 409/502 的錯誤
+        // 訊息本身已經寫好完整的使用者說明，包含「畫面資料已過時，請重新整理」這類提示）。
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      }
     });
   });
 }
