@@ -39,3 +39,11 @@ SHEET_CONTRACT     = "10zWisKoSqiMS1v6hwzy4lzIs4CkkCBhuhetN7_jlsbU"
 SHEET_COLLECTION   = "1OwFVtOtag-DVeS7XB7AYc02xw_hgfPpV81CGzvbThXM"
 # 2026-11-29（分支4）：產品效期庫，第一次被這個 Worker 讀取，走 export CSV（見 handleExpiryBank）
 SHEET_EXPIRY_BANK  = "1bUIveiLTGj1IaJ75Ch9HGAMPM0J3xIhimEQ1noe7v1s"
+# 2026-11-30（feature/worker-access-guard）：存取保護，見 worker-access-guard.js 檔頭註解。
+# ACCESS_KEY（比對用的金鑰本體）不放這裡——那是 wrangler secret，不是 var，不進 Git。
+ACCESS_GUARD_MODE = "observe"
+# CORS_RESTRICT 跟 ACCESS_GUARD_MODE 是獨立開關（見 worker-access-guard.js「CORS」區塊註解）：
+# off 時 Access-Control-Allow-Origin 固定回 '*'，跟這個功能上線前的行為完全相同。
+CORS_RESTRICT     = "off"
+# 逗號分隔可填多個來源；目前只有 GitHub Pages 正式網域，CORS_RESTRICT=on 後才會真的套用。
+ALLOWED_ORIGIN    = "https://bh06211301.github.io"
