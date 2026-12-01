@@ -11,6 +11,7 @@ import {
   validateUndoFromStage_,
   isHistoryAlreadyDeletedError_,
   isScreeningStaleConflictError_,
+  parseStageConflictCurrentStage_,
   buildUndoneSummary_,
   buildUndoKvKey_,
   decideUndoResumePoint_,
@@ -72,6 +73,14 @@ assertTrue('isScreeningStaleConflictError_: 其他錯誤不算', !isScreeningSta
 assertTrue('isScreeningStaleConflictError_: undefined不算', !isScreeningStaleConflictError_(undefined));
 assertTrue('isHistoryAlreadyDeletedError_: 符合GAS端錯誤格式', isHistoryAlreadyDeletedError_('Error: 找不到階段歷程事件：H1234abcd'));
 assertTrue('isHistoryAlreadyDeletedError_: 其他錯誤不算', !isHistoryAlreadyDeletedError_('缺少事件ID'));
+
+// parseStageConflictCurrentStage_（修正輪 Fix 1：從GAS錯誤訊息解析「目前階段」的值，用於半途
+// 失敗自癒判斷）
+assertEqual('parseStageConflictCurrentStage_: 正常解析出目前階段',
+  parseStageConflictCurrentStage_('目前階段（二訪後）跟預期（轉正式）不符，可能已被其他操作改動，拒絕覆蓋'), '二訪後');
+assertEqual('parseStageConflictCurrentStage_: 格式不符回null', parseStageConflictCurrentStage_('缺少 SCREENING_API_TOKEN'), null);
+assertEqual('parseStageConflictCurrentStage_: undefined回null', parseStageConflictCurrentStage_(undefined), null);
+assertEqual('parseStageConflictCurrentStage_: 空字串回null', parseStageConflictCurrentStage_(''), null);
 
 // ============================================================
 // 4. buildUndoneSummary_ / buildUndoKvKey_ / decideUndoResumePoint_
@@ -175,6 +184,33 @@ function makeMockDeps_(overrides) {
   assertTrue('5e. 409時不會清快取', !calls.some(c => c[0] === 'invalidateCaches'));
 }
 
+// 5e-bis. 修正輪 Fix 1：半途失敗自癒——GAS 衝突錯誤裡的「目前階段」剛好等於這次要撤銷成的
+// fromStage，代表篩選分頁其實已經改回去了（上次只差刪事件沒成功），不該回409，要直接往下做
+// 刪除，成功後回應帶 note 說明；不會重複呼叫 callScreeningRevert 第二次。
+{
+  const { deps, calls } = makeMockDeps_({
+    callScreeningRevert: async (...args) => { calls.push(['callScreeningRevert', ...args]); return { ok: false, error: '目前階段（二訪後）跟預期（轉正式）不符，可能已被其他操作改動，拒絕覆蓋' }; },
+  });
+  const result = await runFunnelUndo_({ storeId: 'S1', requestId: 'req-E2', ...deps });
+  assertEqual('5e-bis. 自癒：status=200（不是409）', result.status, 200);
+  assertTrue('5e-bis. 自癒：回應帶note說明只刪除了歷程事件', !!result.body.note && result.body.note.includes('只刪除了歷程事件'));
+  assertTrue('5e-bis. 自癒：note提到正確的階段（二訪後）', result.body.note.includes('二訪後'));
+  assertEqual('5e-bis. 自癒：undone內容仍然正確', result.body.undone, { eventId: 'H1', fromStage: '二訪後', toStage: '轉正式', customerId: 'C148' });
+  assertTrue('5e-bis. 自癒：有呼叫callDeleteHistory（跳過重複改篩選分頁，直接刪事件）', calls.some(c => c[0] === 'callDeleteHistory'));
+  assertEqual('5e-bis. 自癒：callScreeningRevert只被呼叫一次（不會因為自癒又重打一次）', calls.filter(c => c[0] === 'callScreeningRevert').length, 1);
+  assertTrue('5e-bis. 自癒成功後：有清快取', calls.some(c => c[0] === 'invalidateCaches'));
+}
+
+// 5e-ter. 目前階段「既不等於到階段也不等於從階段」（完全不相關的值）→ 一樣409，不會誤判成自癒
+{
+  const { deps, calls } = makeMockDeps_({
+    callScreeningRevert: async () => ({ ok: false, error: '目前階段（放棄）跟預期（轉正式）不符，可能已被其他操作改動，拒絕覆蓋' }),
+  });
+  const result = await runFunnelUndo_({ storeId: 'S1', requestId: 'req-E3', ...deps });
+  assertEqual('5e-ter. 完全不相關的目前階段：status=409', result.status, 409);
+  assertTrue('5e-ter. 不會誤判成自癒而去呼叫callDeleteHistory', !calls.some(c => c[0] === 'callDeleteHistory'));
+}
+
 // 5f. 篩選分頁其他錯誤（非過期衝突）→ 502，訊息不含「畫面資料已過時」
 {
   const { deps } = makeMockDeps_({ callScreeningRevert: async () => ({ ok: false, error: '缺少 SCREENING_API_TOKEN' }) });
@@ -243,14 +279,54 @@ function makeMockDeps_(overrides) {
   assertTrue('5k. 沒有requestId：不會呼叫kvGetState/kvPutState', !calls.some(c => c[0] === 'kvGetState' || c[0] === 'kvPutState'));
 }
 
+// 5l. 修正輪 Fix 2：「維持」事件（從階段＝到階段）撤銷時完全不呼叫 callScreeningRevert，
+// 只刪事件＋清快取
+{
+  const { deps, calls } = makeMockDeps_({
+    fetchHistoryRows: async () => [
+      { eventId: 'H5', storeId: 'S1', fromStage: '初訪後', toStage: '初訪後', date: '2026-11-20', customerId: '' },
+    ],
+  });
+  const result = await runFunnelUndo_({ storeId: 'S1', requestId: 'req-L', ...deps });
+  assertEqual('5l. 維持事件：status=200', result.status, 200);
+  assertEqual('5l. 維持事件：undone的fromStage=toStage=初訪後', result.body.undone, { eventId: 'H5', fromStage: '初訪後', toStage: '初訪後', customerId: null });
+  assertTrue('5l. 維持事件：完全不呼叫callScreeningRevert', !calls.some(c => c[0] === 'callScreeningRevert'));
+  assertTrue('5l. 維持事件：有呼叫callDeleteHistory', calls.some(c => c[0] === 'callDeleteHistory'));
+  assertTrue('5l. 維持事件：成功後有清快取', calls.some(c => c[0] === 'invalidateCaches'));
+  assertTrue('5l. 維持事件：回應沒有note欄位（不是自癒情境）', !result.body.note);
+}
+
+// 5m. 維持事件+刪除失敗時的重試：跟一般事件一樣可以用同一個requestId重試，重試時仍然不會
+// 呼叫callScreeningRevert
+{
+  const { deps, calls, kvStore } = makeMockDeps_({
+    fetchHistoryRows: async () => { calls.push(['fetchHistoryRows']); return [{ eventId: 'H6', storeId: 'S1', fromStage: '發現', toStage: '發現', date: '2026-11-21', customerId: '' }]; },
+    callDeleteHistory: async () => ({ success: false, error: '網路逾時' }),
+  });
+  const first = await runFunnelUndo_({ storeId: 'S1', requestId: 'req-M', ...deps });
+  assertEqual('5m. 維持事件第一次刪除失敗：status=502', first.status, 502);
+  assertTrue('5m. 維持事件第一次：screeningDone已標記true（維持事件視同篩選分頁步驟已完成）', kvStore.get('funnel_undo:req-M').screeningDone === true);
+
+  deps.callDeleteHistory = async () => { calls.push(['callDeleteHistory-retry']); return { success: true }; };
+  const second = await runFunnelUndo_({ storeId: 'S1', requestId: 'req-M', ...deps });
+  assertEqual('5m. 重試成功：status=200', second.status, 200);
+  assertTrue('5m. 重試：不會呼叫callScreeningRevert', !calls.some(c => c[0] === 'callScreeningRevert'));
+  assertTrue('5m. 重試：不會重新呼叫fetchHistoryRows', calls.filter(c => c[0] === 'fetchHistoryRows').length === 1);
+}
+
 // ============================================================
 // 6. funnel.html 的確認視窗文字（formatUndoConfirmText_ 的鏡像副本——純函式定義在 funnel.html
 //    的 <script> 裡，這個專案沒有共用模組機制給純前端頁面用，照既有慣例（shelf-expiry-logic.js
 //    與 field-v2.html 的 needsExpiryReminder 雙邊各一份＋同步註解）複製一份測試，兩邊改規則時
 //    要同步修改，不要只改一邊）
 // ============================================================
+// 2026-12-01 修正輪 Fix 2：維持事件（fromStage===toStage）文案改成「撤銷這筆『維持』記錄」，
+// 不講「改回」。跟 funnel.html 的正式版同步修改。
 function formatUndoConfirmText_MIRROR_(card) {
   const ev = card.lastEvent;
+  if (ev.fromStage === ev.toStage) {
+    return `${card.name}：撤銷這筆「維持」記錄（階段維持在 ${ev.fromStage}，只是刪除這筆記錄），要撤銷嗎？`;
+  }
   const customerPart = ev.customerId ? `（正式代號：${ev.customerId}）` : '';
   return `${card.name}：${ev.fromStage} → ${ev.toStage}${customerPart}，要撤銷並改回 ${ev.fromStage} 嗎？`;
 }
@@ -263,6 +339,9 @@ assertEqual('確認視窗文字：沒有正式代號(放棄情境)不顯示那�
 assertEqual('確認視窗文字：開發中階段推進(無正式代號)',
   formatUndoConfirmText_MIRROR_({ name: '測試藥局2', lastEvent: { fromStage: '發現', toStage: '初訪後', customerId: null } }),
   '測試藥局2：發現 → 初訪後，要撤銷並改回 發現 嗎？');
+assertEqual('確認視窗文字：維持事件(從階段=到階段)用專屬文案，不講「改回」',
+  formatUndoConfirmText_MIRROR_({ name: '測試藥局3', lastEvent: { fromStage: '初訪後', toStage: '初訪後', customerId: null } }),
+  '測試藥局3：撤銷這筆「維持」記錄（階段維持在 初訪後，只是刪除這筆記錄），要撤銷嗎？');
 
 // ============================================================
 // 7. 無事件不顯示按鈕——lastEvent 為 null 時，funnel.html 的 cardHtml() 不會產生撤銷按鈕

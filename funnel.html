@@ -266,8 +266,15 @@ function renderBoard() {
 }
 
 // ---------- 撤銷上一筆記結果：單一確認視窗，確認才送出（分支 feature/funnel-undo，2026-12-01） ----------
+// 2026-12-01 修正輪 Fix 2：「維持」事件（從階段＝到階段，記結果的 keep 動作寫的）階段本來就
+// 沒變，文案不講「改回」（講改回會誤導使用者以為階段要被動到），改成「刪除這筆記錄」。
+// 跟 funnel-undo-logic.js 的 runFunnelUndo_() 用同一個 fromStage===toStage 判斷，兩邊改規則
+// 要同步（tools/test-funnel-undo.mjs 有鏡像副本測試這支函式）。
 function formatUndoConfirmText_(card) {
   const ev = card.lastEvent;
+  if (ev.fromStage === ev.toStage) {
+    return `${card.name}：撤銷這筆「維持」記錄（階段維持在 ${ev.fromStage}，只是刪除這筆記錄），要撤銷嗎？`;
+  }
   const customerPart = ev.customerId ? `（正式代號：${ev.customerId}）` : '';
   return `${card.name}：${ev.fromStage} → ${ev.toStage}${customerPart}，要撤銷並改回 ${ev.fromStage} 嗎？`;
 }

@@ -59,6 +59,16 @@ export function isScreeningStaleConflictError_(errorMessage) {
   return /跟預期（.*?）不符/.test(String(errorMessage || ''));
 }
 
+// 2026-12-01 修正輪（半途失敗自癒）：從 computeRevertStage_ 的衝突錯誤訊息裡把「目前階段」
+// 的值解析出來——不改 Code.gs、不讓 Worker 另外多打一次請求讀篩選分頁，直接從 GAS 已經回來的
+// 錯誤字串裡拿（格式固定是「目前階段（X）跟預期（Y）不符，...」，見 Code.gs
+// computeRevertStage_）。解析不出來（格式對不上，例如不是這種錯誤、或 GAS 端未來改了措辭）
+// 回 null，呼叫端要把 null 當成「無法判斷，按保守路線走」。
+export function parseStageConflictCurrentStage_(errorMessage) {
+  const m = String(errorMessage || '').match(/目前階段（(.+?)）跟預期/);
+  return m ? m[1] : null;
+}
+
 // 撤銷成功後要回傳給前端的 undone 物件；customerId 空字串正規化成 null（跟其他地方的既有慣例
 // 一致，例如 convertedCustomerIdByStore_ 把空字串當成「沒有」）。
 export function buildUndoneSummary_(event) {
@@ -104,6 +114,30 @@ export function decideUndoResumePoint_(state) {
 //   invalidateCaches()  — async，清階段歷程的 gviz 快取（只在整個流程真的成功時呼叫一次）
 //
 // 回傳 { status, body }，worker.js 直接 `json(result.body, result.status)`。
+//
+// 【2026-12-01 修正輪 Fix 1：半途失敗的自癒】
+// 情境：撤銷時「改篩選分頁」成功但「刪事件」失敗（例如網路問題），使用者重新整理頁面、用新的
+// requestId 再按一次撤銷——這次 Worker 重新找「最新事件」，找到的還是同一筆（到階段＝轉正式）、
+// expectedStage 傳的也是同一個 toStage，但篩選分頁的「目前階段」其實已經是 fromStage 了（上次
+// 改過），GAS 核對 currentStage!==expectedStage 會回錯誤，陷入「永遠改不回去、只能手動刪試算
+// 表那列」的死結。
+// 解法：GAS 的衝突錯誤訊息裡本來就帶著「目前階段」的實際值（見 Code.gs computeRevertStage_ 的
+// 錯誤文字），用 parseStageConflictCurrentStage_() 從錯誤字串解析出來，不用改 Code.gs、也不用
+// Worker 另外多打一次請求去讀篩選分頁（最小改動）：
+//   目前階段 === fromStage（這次要撤銷成的目標階段） → 篩選分頁那一步其實已經做完了（自癒），
+//     跳過重複呼叫 revert，直接進刪除那一步，成功後回應裡附 note 說明。
+//   目前階段 !== fromStage（不管是還停在 toStage，還是其他完全不相關的值） → 真的是畫面資料
+//     過期／被別的操作改動，回 409。注意：照 GAS computeRevertStage_ 的邏輯，只有
+//     currentStage!==expectedStage(=toStage) 才會走到這個錯誤分支，所以這裡實際上不可能拿到
+//     currentStage===toStage 的錯誤訊息——但還是把「不等於fromStage就一律409」寫成通用判斷，
+//     不特別假設「不等於fromStage時一定等於toStage」，比較保守、也比較好懂。
+//
+// 【2026-12-01 修正輪 Fix 2：「維持」事件（從階段＝到階段）不需要呼叫 revert】
+// 「記結果」的 keep 動作寫入的事件 fromStage===toStage（階段本來就沒變，只是記一筆「維持」的
+// 事實）。撤銷這種事件時，篩選分頁的「目前階段」原本就不會因為這筆事件而改變過，呼叫 revert
+// 既沒有意義、也沒有東西可以核對（targetStage跟expectedStage會是同一個值，revert只是把同一個
+// 值寫回去，徒增一次不必要的 GAS 呼叫跟「進入階段日期」被動到的風險）——直接跳過第一步，只刪
+// 事件、清快取即可。
 // ============================================================
 export async function runFunnelUndo_({
   storeId, requestId,
@@ -142,19 +176,34 @@ export async function runFunnelUndo_({
     if (kvKey) await kvPutState(kvKey, { eventId, fromStage, toStage, customerId, screeningDone: false, historyDone: false });
   }
 
-  // 第一步：改篩選分頁（重試情境下已經做過，跳過，不要重複改一次）
+  const isKeepEvent = fromStage === toStage; // Fix 2：維持事件，不需要呼叫 revert
+  let note = null;
+
+  // 第一步：改篩選分頁（重試情境已經做過，跳過；維持事件本來就不用改，跳過實際呼叫，但下面
+  // 標記 screeningDone:true 這段「這一步已完成」的記錄仍然要做，重試邏輯才會正確判斷不用
+  // 再重新查一次最新事件／再跳過一次 revert）。
   if (resumePoint !== 'retry-delete') {
-    const revertRes = await callScreeningRevert(storeId, fromStage, toStage, stageDate);
-    if (!revertRes.ok) {
-      if (isScreeningStaleConflictError_(revertRes.error)) {
-        return { status: 409, body: { error: '畫面資料已過時，請重新整理（' + revertRes.error + '）' } };
+    if (!isKeepEvent) {
+      const revertRes = await callScreeningRevert(storeId, fromStage, toStage, stageDate);
+      if (!revertRes.ok) {
+        if (isScreeningStaleConflictError_(revertRes.error)) {
+          const currentStage = parseStageConflictCurrentStage_(revertRes.error);
+          if (currentStage === fromStage) {
+            // Fix 1 自癒：篩選分頁其實已經改回去了，只是刪事件那一步沒成功——不要再改一次，
+            // 直接往下做刪除。
+            note = `篩選分頁原本已是「${fromStage}」，只刪除了歷程事件。`;
+          } else {
+            return { status: 409, body: { error: '畫面資料已過時，請重新整理（' + revertRes.error + '）' } };
+          }
+        } else {
+          return { status: 502, body: { error: '篩選分頁更新失敗：' + revertRes.error } };
+        }
       }
-      return { status: 502, body: { error: '篩選分頁更新失敗：' + revertRes.error } };
     }
     if (kvKey) await kvPutState(kvKey, { eventId, fromStage, toStage, customerId, screeningDone: true, historyDone: false });
   }
 
-  // 第二步：刪除階段歷程事件（篩選分頁已經確定改回去了才做這一步）
+  // 第二步：刪除階段歷程事件（篩選分頁已經確定改回去了、或本來就不用改，才做這一步）
   const delRes = await callDeleteHistory(eventId);
   const alreadyDeletedOnRetry = resumePoint === 'retry-delete' && isHistoryAlreadyDeletedError_(delRes.error);
   if (!delRes.success && !alreadyDeletedOnRetry) {
@@ -171,8 +220,7 @@ export async function runFunnelUndo_({
   if (kvKey) await kvPutState(kvKey, { eventId, fromStage, toStage, customerId, screeningDone: true, historyDone: true });
   await invalidateCaches();
 
-  return {
-    status: 200,
-    body: { success: true, undone: buildUndoneSummary_({ eventId, fromStage, toStage, customerId }), stage: fromStage },
-  };
+  const body = { success: true, undone: buildUndoneSummary_({ eventId, fromStage, toStage, customerId }), stage: fromStage };
+  if (note) body.note = note;
+  return { status: 200, body };
 }
