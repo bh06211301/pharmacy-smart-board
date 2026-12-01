@@ -1,5 +1,6 @@
-// worker-access-guard.js（後端存取保護）+ access-key-client.js（前端附帶標頭/角標/驗證）單元測試
-// （分支 feature/worker-access-guard，含 2026-11-30 修正輪）。直接 import 真實模組，執行：
+// worker-access-guard.js（後端存取保護）+ access-key-client.js（前端附帶標頭/登入框）單元測試
+// （分支 feature/worker-access-guard，含 2026-11-30 修正輪、2026-12-01 登入框改版）。直接
+// import 真實模組，執行：
 //   node tools/test-worker-access-guard.mjs
 
 import {
@@ -19,9 +20,14 @@ import {
 // access-key-client.js 是給瀏覽器用的 UMD 風格檔案（window.AccessKeyClient／module.exports 都有），
 // Node 的 ESM loader 會把它當 CommonJS 處理，import 進來的就是 module.exports 那個物件本身。
 import AccessKeyClient from '../access-key-client.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 const {
   toUrlString_, originOf_, isWorkerUrl_, buildMergedHeaders_,
-  describeAccessCheckOutcome_, describeKeyStatus_,
+  parseAndStripResetKeyParam_,
+  shouldAutoPromptOnLoad_, shouldPromptAfterBackgroundCheck_, shouldPromptOn401_,
+  describeLoginFailureMessage_,
 } = AccessKeyClient;
 
 let total = 0, passed = 0;
@@ -259,13 +265,65 @@ assertTrue('isWorkerUrl_: 相對路徑在有base(location.href)時依頁面origi
   assertEqual('buildMergedHeaders_: Request物件情境也會附加金鑰', headers5.get('X-Access-Key'), KEY);
 }
 
-// ---- describeAccessCheckOutcome_ / describeKeyStatus_ ----
-assertEqual('describeAccessCheckOutcome_: ok', describeAccessCheckOutcome_('ok'), '金鑰正確');
-assertEqual('describeAccessCheckOutcome_: missing', describeAccessCheckOutcome_('missing'), '尚未輸入金鑰');
-assertEqual('describeAccessCheckOutcome_: wrong', describeAccessCheckOutcome_('wrong'), '金鑰不正確');
-assertEqual('describeAccessCheckOutcome_: 空字串(連不到/標頭沒公開)', describeAccessCheckOutcome_(''), '無法驗證（連不到伺服器或標頭被瀏覽器擋住）');
-assertEqual('describeKeyStatus_: 有金鑰', describeKeyStatus_(true), '已設定');
-assertEqual('describeKeyStatus_: 無金鑰', describeKeyStatus_(false), '未設定');
+// ---- parseAndStripResetKeyParam_（?resetkey=1：只認存在與否，不處理任何金鑰值） ----
+{
+  const r1 = parseAndStripResetKeyParam_('https://a.example/page.html?resetkey=1');
+  assertTrue('parseAndStripResetKeyParam_: 偵測到resetkey', r1.hadResetKey);
+  assertEqual('parseAndStripResetKeyParam_: 新網址已移除resetkey參數', r1.newUrl, 'https://a.example/page.html');
+
+  const r2 = parseAndStripResetKeyParam_('https://a.example/page.html?foo=bar&resetkey=1&baz=2');
+  assertTrue('parseAndStripResetKeyParam_: 混在其他參數中仍能偵測到', r2.hadResetKey);
+  assertEqual('parseAndStripResetKeyParam_: 只移除resetkey，保留其他參數', r2.newUrl, 'https://a.example/page.html?foo=bar&baz=2');
+
+  const r3 = parseAndStripResetKeyParam_('https://a.example/page.html?resetkey=abc123');
+  assertTrue('parseAndStripResetKeyParam_: 不管resetkey的值是什麼，只要存在就算（不處理值本身）', r3.hadResetKey);
+
+  const r4 = parseAndStripResetKeyParam_('https://a.example/page.html');
+  assertTrue('parseAndStripResetKeyParam_: 沒有resetkey時hadResetKey為false', !r4.hadResetKey);
+  assertEqual('parseAndStripResetKeyParam_: 沒有resetkey時網址不變', r4.newUrl, 'https://a.example/page.html');
+
+  const r5 = parseAndStripResetKeyParam_('not a url');
+  assertTrue('parseAndStripResetKeyParam_: 不合法網址不丟錯，回傳hadResetKey=false', !r5.hadResetKey);
+}
+
+// ---- shouldAutoPromptOnLoad_（頁面載入時，沒金鑰就該跳登入框；按過稍後就不跳） ----
+assertTrue('shouldAutoPromptOnLoad_: 沒金鑰+沒按過稍後 → 跳', shouldAutoPromptOnLoad_({ hasKey: false, dismissed: false }));
+assertTrue('shouldAutoPromptOnLoad_: 沒金鑰+按過稍後 → 不跳（這次分頁期間）', !shouldAutoPromptOnLoad_({ hasKey: false, dismissed: true }));
+assertTrue('shouldAutoPromptOnLoad_: 有金鑰 → 不跳（不管有沒有按過稍後）', !shouldAutoPromptOnLoad_({ hasKey: true, dismissed: false }));
+assertTrue('shouldAutoPromptOnLoad_: 有金鑰+按過稍後 → 不跳', !shouldAutoPromptOnLoad_({ hasKey: true, dismissed: true }));
+
+// ---- shouldPromptAfterBackgroundCheck_（背景驗證回來是wrong才跳；按過稍後就不跳） ----
+assertTrue('shouldPromptAfterBackgroundCheck_: outcome=wrong+沒按過稍後 → 跳', shouldPromptAfterBackgroundCheck_({ outcome: 'wrong', dismissed: false }));
+assertTrue('shouldPromptAfterBackgroundCheck_: outcome=wrong+按過稍後 → 不跳', !shouldPromptAfterBackgroundCheck_({ outcome: 'wrong', dismissed: true }));
+assertTrue('shouldPromptAfterBackgroundCheck_: outcome=ok → 不跳（金鑰正確，不顯示任何東西）', !shouldPromptAfterBackgroundCheck_({ outcome: 'ok', dismissed: false }));
+assertTrue('shouldPromptAfterBackgroundCheck_: outcome=off → 不跳（伺服器沒在檢查）', !shouldPromptAfterBackgroundCheck_({ outcome: 'off', dismissed: false }));
+assertTrue('shouldPromptAfterBackgroundCheck_: outcome=unconfigured → 不跳', !shouldPromptAfterBackgroundCheck_({ outcome: 'unconfigured', dismissed: false }));
+
+// ---- shouldPromptOn401_（401 永遠跳，不受「稍後」影響——這是需求4的核心規則） ----
+assertTrue('shouldPromptOn401_: 永遠回true（不吃dismissed參數，401不受稍後影響）', shouldPromptOn401_());
+
+// ---- describeLoginFailureMessage_ ----
+assertEqual('describeLoginFailureMessage_: wrong', describeLoginFailureMessage_('wrong'), '金鑰不正確');
+assertEqual('describeLoginFailureMessage_: network', describeLoginFailureMessage_('network'), '連線失敗，請稍後再試');
+assertEqual('describeLoginFailureMessage_: expired', describeLoginFailureMessage_('expired'), '金鑰已失效，請重新登入');
+assertEqual('describeLoginFailureMessage_: 未知kind回空字串', describeLoginFailureMessage_('something-else'), '');
+
+// ---- 迴歸測試：不得有固定角標／狀態文字殘留（原始碼層級檢查，取代先前「角標」版本） ----
+// 這次改版的核心要求就是「登入後畫面不顯示任何東西」——用原始碼掃描確認舊版角標/面板的
+// 函式名稱跟外顯文字都已經移除，不是改個樣式继续留著。瀏覽器實際渲染沒有角標 DOM 元素這件事
+// 在 Node 環境測不到（沒有 document），改用 Playwright 手動驗證（見回報「手動驗證」一節）。
+{
+  const __filename = fileURLToPath(import.meta.url);
+  const __dirname = path.dirname(__filename);
+  const sourceText = fs.readFileSync(path.join(__dirname, '..', 'access-key-client.js'), 'utf-8');
+  assertTrue('原始碼不含舊版角標函式renderBadge_', !sourceText.includes('renderBadge_'));
+  assertTrue('原始碼不含舊版設定面板函式openKeyPanel_', !sourceText.includes('openKeyPanel_'));
+  assertTrue('原始碼不含舊版角標外顯文字「🔑 存取金鑰：」', !sourceText.includes('🔑 存取金鑰：'));
+  assertTrue('原始碼不含舊版「已設定/未設定」狀態文字', !sourceText.includes('已設定') && !sourceText.includes('未設定'));
+  assertTrue('原始碼不含舊版999998/999999極端z-index（當作實際CSS宣告使用，註解提到舊值沒關係）', !/z-index\s*:\s*999998|z-index\s*:\s*999999/.test(sourceText));
+  assertTrue('原始碼含新版登入框函式showLoginModal_', sourceText.includes('showLoginModal_'));
+  assertTrue('原始碼含resetkey處理', sourceText.includes('resetkey'));
+}
 
 console.log(`${passed}/${total} passed`);
 if (passed !== total) process.exit(1);
