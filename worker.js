@@ -3394,7 +3394,10 @@ async function handlePlannerPlan(request, env, ctx) {
   const todayPlanRows = todayPlanAllRows.filter(r => r.status !== '移除').sort((a, b) => (parseInt(a.seq) || 0) - (parseInt(b.seq) || 0));
   // 狀態＝「移除」的列本身不顯示在畫面上，但前端存檔（整天覆蓋）時要知道它們存在，不然下次
   // 存檔送出的 rows 沒帶這幾筆，GAS 整天覆蓋會把它們一起刪掉，等於使用者按過的✕又復活了。
-  const todayPlanRemovedIds = todayPlanAllRows.filter(r => r.status === '移除').map(r => ({ storeId: r.storeId, name: r.name, source: r.source }));
+  // 2026-12-02「今天不去」補 address/updatedAt：field-v2 的「今天不去的站」折疊區要能在重新整理/
+  // 換裝置後還原這幾筆（沒有 storeId 的新店候選只能靠 address 定位），updatedAt 讓還原時能帶
+  // expectedUpdatedAt 做衝突檢查，不是新增寫入欄位，單純多回傳兩個既有欄位。
+  const todayPlanRemovedIds = todayPlanAllRows.filter(r => r.status === '移除').map(r => ({ storeId: r.storeId, address: r.address, name: r.name, source: r.source, updatedAt: r.updatedAt }));
 
   // route（確定路線的站序陣列）這個舊概念被「今日行程」表的『順序』欄＋每列『預計到達』取代，
   // 固定回 null；實際順序/時間請讀 todayPlanRows。
