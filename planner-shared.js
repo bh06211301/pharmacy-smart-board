@@ -30,7 +30,14 @@
     });
     const text = await r.text();
     let data; try { data = JSON.parse(text); } catch { data = {}; }
-    if (!r.ok || data.error) throw new Error(data.error || ('HTTP ' + r.status));
+    if (!r.ok || data.error) {
+      const err = new Error(data.error || ('HTTP ' + r.status));
+      // 2026-12-02：漏斗頁「建立正式客戶並轉正式」碰到 409 時，呼叫端需要完整回應內容
+      // （candidates 清單、customerId），只有 err.message 不夠用。附加整包 data 不影響既有
+      // 呼叫端——他們都只用 err.message，沒人讀過 err.data。
+      err.data = data;
+      throw err;
+    }
     return data;
   }
 
