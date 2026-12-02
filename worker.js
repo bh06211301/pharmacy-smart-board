@@ -5752,8 +5752,12 @@ async function handleFunnelCreateCustomer(request, env, ctx) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          // source: '漏斗頁建立'（2026-12-02 使用者要求獨立來源字串）——GAS 端 handleNewPharmacyOnce_
+          // 只在收到非空字串時才用它覆蓋原本的「App現場建檔」判斷，pharmacy-visit-app 沒帶這個
+          // 欄位，行為不受影響。
           action: 'newPharmacy', requestId: rid, name: n, addr: a, tel: t || '',
           keyManTitle: kt || '', keyManName: kn || '', owner: o || '我', lat: la || '', lng: ln || '',
+          source: '漏斗頁建立',
         }),
         redirect: 'follow',
       }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));

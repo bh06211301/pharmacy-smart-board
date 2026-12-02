@@ -103,13 +103,23 @@ const BASE_ARGS = { storeId: 'S001', requestId: 'R001', name: '測試新店', ad
   check('4d：階段邊界擋下時不會打重複檢查或建立客戶', !calls.some(c => c[0] === 'callCreateCustomer'));
 }
 
-// 4e. 有相似候選 → 409，不建立客戶
+// 4e. 有相似候選 → 409，不建立客戶。候選物件故意帶上電話/統編/負責人等其他欄位（模擬
+// handleGetPharmacies 真正回傳的完整藥局物件），驗證回應真的把這些欄位濾掉，不是因為 mock
+// 資料本身就只有 id/name/address 而巧合通過。
 {
-  const { deps, calls } = makeMockDeps_({ pharmacies: [{ id: 'C050', name: '測試新店', address: '台北市測試路1號' }] });
+  const richPharmacy = {
+    id: 'C050', name: '測試新店', address: '台北市測試路1號',
+    phone: '0912345678', pharmacist: '藥師', greeting: '王小明', owner: '老爸', deadReason: '', taxIds: '12345678',
+  };
+  const { deps, calls } = makeMockDeps_({ pharmacies: [richPharmacy] });
   const result = await runFunnelCreateCustomer_({ ...BASE_ARGS, ...deps });
   check('4e：有候選回 409', result.status === 409);
-  check('4e：候選清單只含 id/name/address', result.body.candidates.length === 1 &&
+  check('4e：候選清單只含 id/name/address（即使原始資料帶更多欄位也會被濾掉）',
+    result.body.candidates.length === 1 &&
     Object.keys(result.body.candidates[0]).sort().join(',') === 'address,id,name');
+  check('4e：候選清單不含電話', !('phone' in result.body.candidates[0]));
+  check('4e：候選清單不含統編', !('taxIds' in result.body.candidates[0]));
+  check('4e：候選清單不含負責人', !('owner' in result.body.candidates[0]));
   check('4e：409 時不呼叫建立客戶', !calls.some(c => c[0] === 'callCreateCustomer'));
 }
 
@@ -162,39 +172,119 @@ const BASE_ARGS = { storeId: 'S001', requestId: 'R001', name: '測試新店', ad
   check('4j：success 仍是 false（不誤判成功）', result.body.success === false);
 }
 
-// ===== 5. GAS 端冪等鏡像：handleNewPharmacy_ 用 withRequestDedup_ 包住 handleNewPharmacyOnce_
-// （VisitAppWebhook.js，gas-backend repo）。.gs 檔無法直接 import，鏡像一份 withRequestDedup_
-// 跟包裝邏輯，驗證「同一個 requestId 重送不重複執行底層動作」「沒帶 requestId 時每次都真的執行」。
-// 改 gas-backend 的 withRequestDedup_／handleNewPharmacy_ 包裝方式時要同步改這裡。 =====
+// ===== 5. GAS 端冪等鏡像：PlannerActions.js 的 withRequestDedup_/peekDedupCache_ +
+// VisitAppWebhook.js 的 handleNewPharmacyOnce_（鎖 + 鎖內再查一次 dedup 快取 + source 覆寫
+// 判斷）。.gs 檔無法直接 import，鏡像一份完整的兩層保護，驗證「同一 requestId 重送不重複執行」
+// 「沒帶 requestId 向下相容」「取不到鎖時不寫入、也不會把這次失敗快取住（否則同一 requestId
+// 以後永遠拿到舊的失敗結果，見下方 5e）」「source 有帶才覆寫預設來源字串」。改 gas-backend 這幾支
+// 函式時要同步改這裡。=====
 function makeMirrorCache_() {
   const store = new Map();
   return { get: (k) => (store.has(k) ? store.get(k) : null), put: (k, v) => store.set(k, v) };
 }
+function dedupCacheKey_MIRROR_(requestId) { return 'planner_req_' + requestId; }
+function peekDedupCache_MIRROR_(cache, requestId) {
+  if (!requestId) return null;
+  return cache.get(dedupCacheKey_MIRROR_(requestId));
+}
 function withRequestDedup_MIRROR_(cache, requestId, fn) {
   if (!requestId) return fn();
-  const cacheKey = 'planner_req_' + requestId;
+  const cacheKey = dedupCacheKey_MIRROR_(requestId);
   const cached = cache.get(cacheKey);
   if (cached) return cached;
-  const output = fn();
+  const output = fn(); // 若 fn() 丟例外，不會執行到下面這行，也就不會被快取住（見 5e）
   cache.put(cacheKey, output);
   return output;
 }
+// lockState：{ canAcquire: boolean, appendCount: number }——模擬 LockService.getScriptLock()。
+// handleNewPharmacyOnceMirror_ 對應真正的 handleNewPharmacyOnce_：鎖取不到就 throw（不回傳值，
+// 這樣 withRequestDedup_MIRROR_ 就不會快取這次失敗），鎖內先 peek 一次 dedup 快取。
+function handleNewPharmacyOnceMirror_(cache, lockState, data) {
+  const { requestId, source } = data;
+  if (!lockState.canAcquire) {
+    throw new Error('系統忙碌，請稍後再試');
+  }
+  const cachedAgain = peekDedupCache_MIRROR_(cache, requestId);
+  if (cachedAgain) return cachedAgain;
+  lockState.appendCount++;
+  const customerId = 'C' + lockState.appendCount;
+  const sourceUsed = source || 'App現場建檔';
+  return { success: true, customerId, source: sourceUsed };
+}
+function runCreateMirror_(cache, lockState, requestId, source) {
+  try {
+    return withRequestDedup_MIRROR_(cache, requestId, () => handleNewPharmacyOnceMirror_(cache, lockState, { requestId, source }));
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+}
+
+// 5a. 同一個 requestId 依序重送（第一次完成後才送第二次）：只實際執行一次，回傳同一筆結果
 {
   const cache = makeMirrorCache_();
-  let runCount = 0;
-  const run = (requestId) => withRequestDedup_MIRROR_(cache, requestId, () => { runCount++; return { success: true, customerId: 'C' + runCount }; });
+  const lockState = { canAcquire: true, appendCount: 0 };
+  const first = runCreateMirror_(cache, lockState, 'REQ-A');
+  const second = runCreateMirror_(cache, lockState, 'REQ-A');
+  check('5a：同一個 requestId 重送只實際建立一次', lockState.appendCount === 1);
+  check('5a：重送回傳跟第一次一樣的 customerId', first.customerId === second.customerId && second.customerId === 'C1');
+}
 
-  const first = run('REQ-A');
-  const second = run('REQ-A'); // 同一個 requestId 重送
-  check('5：同一個 requestId 重送只實際執行一次', runCount === 1);
-  check('5：同一個 requestId 重送回傳跟第一次一樣的結果（不是新建一筆）', first.customerId === second.customerId && second.customerId === 'C1');
+// 5b. 不同 requestId：各自真的執行一次；沒帶 requestId：每次都真的執行（拜訪紀錄 App 現況，向下相容）
+{
+  const cache = makeMirrorCache_();
+  const lockState = { canAcquire: true, appendCount: 0 };
+  runCreateMirror_(cache, lockState, 'REQ-B1');
+  runCreateMirror_(cache, lockState, 'REQ-B2');
+  check('5b：不同 requestId 各自真的執行', lockState.appendCount === 2);
+  runCreateMirror_(cache, lockState, undefined);
+  runCreateMirror_(cache, lockState, undefined);
+  check('5b：沒帶 requestId 時每次都真的執行（不冪等，向下相容）', lockState.appendCount === 4);
+}
 
-  run('REQ-B'); // 不同 requestId
-  check('5：不同 requestId 會真的執行第二次', runCount === 2);
+// 5c. 取不到鎖：不寫入（appendCount 不變），回應是明確的忙碌錯誤
+{
+  const cache = makeMirrorCache_();
+  const lockState = { canAcquire: false, appendCount: 0 };
+  const result = runCreateMirror_(cache, lockState, 'REQ-C');
+  check('5c：取不到鎖時不會真的建立', lockState.appendCount === 0);
+  check('5c：回應是系統忙碌錯誤', result.success === false && result.error === '系統忙碌，請稍後再試');
+}
 
-  runCount = 0;
-  run(undefined); run(undefined); // 沒帶 requestId（拜訪紀錄 App 目前的呼叫方式）
-  check('5：沒帶 requestId 時每次都真的執行（向下相容，不冪等）', runCount === 2);
+// 5d. 鎖內雙重檢查：模擬「另一個同 requestId 的並發請求已經在鎖內跑完，但還沒回到
+// withRequestDedup_ 寫入外層快取」——直接把結果塞進鎖內查的那份快取（跟外層共用同一個 cache
+// 物件，模擬同一份 CacheService），驗證 handleNewPharmacyOnceMirror_ 能攔到，不會再執行一次。
+{
+  const cache = makeMirrorCache_();
+  const lockState = { canAcquire: true, appendCount: 0 };
+  cache.put(dedupCacheKey_MIRROR_('REQ-D'), { success: true, customerId: 'C1', source: 'App現場建檔' });
+  const result = handleNewPharmacyOnceMirror_(cache, lockState, { requestId: 'REQ-D' });
+  check('5d：鎖內雙重檢查命中時不會真的建立', lockState.appendCount === 0);
+  check('5d：回傳的是快取裡的舊結果', result.customerId === 'C1');
+}
+
+// 5e. 取不到鎖的失敗「不會」被快取住——同一個 requestId 鎖恢復可用後重試要能真的成功，不是永遠
+// 卡在舊的失敗結果（這是本輪修正的重點：lock 失敗必須 throw，不能回傳正常值，否則
+// withRequestDedup_ 會把這次失敗永久快取 6 小時）
+{
+  const cache = makeMirrorCache_();
+  const lockState = { canAcquire: false, appendCount: 0 };
+  const first = runCreateMirror_(cache, lockState, 'REQ-E');
+  check('5e：鎖忙碌時第一次送出失敗', first.success === false);
+  lockState.canAcquire = true; // 鎖恢復可用（模擬前一個請求的鎖已經釋放）
+  const second = runCreateMirror_(cache, lockState, 'REQ-E'); // 同一個 requestId 重試
+  check('5e：同一個 requestId 在鎖恢復後重試能真的成功（沒有被失敗結果卡住）', second.success === true && lockState.appendCount === 1);
+}
+
+// 5f. source：有帶且非空字串才覆寫預設來源；沒帶（拜訪紀錄 App 現況）維持原本「App現場建檔」
+{
+  const cache = makeMirrorCache_();
+  const lockState = { canAcquire: true, appendCount: 0 };
+  const withSource = runCreateMirror_(cache, lockState, 'REQ-F1', '漏斗頁建立');
+  check('5f：有帶 source 時使用傳入的字串', withSource.source === '漏斗頁建立');
+  const withoutSource = runCreateMirror_(cache, lockState, 'REQ-F2');
+  check('5f：沒帶 source 時維持原本「App現場建檔」', withoutSource.source === 'App現場建檔');
+  const emptySource = runCreateMirror_(cache, lockState, 'REQ-F3', '');
+  check('5f：source 是空字串時當作沒帶，維持原本「App現場建檔」', emptySource.source === 'App現場建檔');
 }
 
 // ===== 6. funnel.html 前端文字鏡像：確認視窗文字、409 候選清單呈現。funnel.html 無法直接
