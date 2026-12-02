@@ -39,6 +39,7 @@ import {
   runFunnelUndo_,
 } from './funnel-undo-logic.js';
 import { runFunnelCreateCustomer_ } from './funnel-create-customer-logic.js';
+import { runFieldCreateCustomer_ } from './field-create-customer-logic.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_MODEL_PRO = 'gemini-3.5-flash-lite';
@@ -412,6 +413,12 @@ async function routeRequest_(request, env, ctx, path) {
       // handleFunnelCreateCustomer 註解。受保護路由（X-Access-Key），不在白名單。
       if (path === '/api/funnel/create-customer' && request.method === 'POST') {
         return await handleFunnelCreateCustomer(request, env, ctx);
+      }
+
+      // ★ 外勤模式「新增正式客戶」（分支 feature/field-create-customer，2026-12-03）：見
+      // handleCreateFieldCustomer 註解。受保護路由（X-Access-Key），不在白名單。
+      if (path === '/api/customers/create' && request.method === 'POST') {
+        return await handleCreateFieldCustomer(request, env, ctx);
       }
 
       // ★ A5 本週：7 天概況（跑哪區/已確定路線/日曆事件）＋這週要做的（逾期客戶/待追蹤/請款待收）
@@ -5823,6 +5830,63 @@ async function handleFunnelCreateCustomer(request, env, ctx) {
     invalidateHistoryCache: () => invalidateGvizCache_(env, env.SHEET_PLANNER, '階段歷程'),
     writeScreeningStage: ({ storeId: sid, fromStage, toStage, historyEventId }) =>
       writeScreeningStageStep_({ storeId: sid, fromStage, toStage, stageAction: 'confirm', dropReason: null, historyEventId, env }),
+    sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
+  });
+
+  return json(result.body, result.status);
+}
+
+// POST /api/customers/create：外勤模式「新增正式客戶」（分支 feature/field-create-customer，
+// 2026-12-03）。使用情境：站在老爸的店門口，要新增客戶檔案，原本只能回 AppSheet 手動建。
+// body: { requestId, name, addr, tel, keyManTitle, keyManName, owner, lat, lng, overrideDuplicate? }。
+//
+// 流程、重複檢查、篩選分頁導向的完整判斷都在 runFieldCreateCustomer_()（純邏輯，依賴注入，見
+// field-create-customer-logic.js），這支只負責組出真正的 fetch/KV 實作餵給它——跟
+// handleFunnelCreateCustomer 分工方式一樣，重用同一套 checkCustomerDuplicate_／
+// createCustomerAndVerify_ 核心。不寫階段歷程、不動篩選分頁（這家店本來就不在那個流程裡）。
+// ignoreScreeningMatch 故意不從 body 讀——使用者要求預設不給前端用這個旗標。
+async function handleCreateFieldCustomer(request, env, ctx) {
+  let body;
+  try { body = await request.json(); } catch { return json({ error: '請求格式錯誤' }, 400); }
+  if (!env.GAS_VISIT_URL) return json({ error: '缺少 GAS_VISIT_URL（wrangler secret 未設定）' }, 500);
+  if (!env.SCREENING_API_TOKEN) return json({ error: '缺少 SCREENING_API_TOKEN（wrangler secret 未設定）' }, 500);
+
+  const { requestId, name, addr, tel, keyManTitle, keyManName, owner, lat, lng, overrideDuplicate } = body;
+
+  const result = await runFieldCreateCustomer_({
+    name, addr, tel, keyManTitle, keyManName, owner, lat, lng, requestId, overrideDuplicate,
+    fetchFreshPharmacies: async () => {
+      const res = await handleGetPharmacies({ url: 'https://internal/pharmacies?fresh=1' }, env, ctx).then(r => r.json());
+      return res.pharmacies || [];
+    },
+    fetchScreeningRows: async () => {
+      const screeningRes = await fetch(`${env.SCREENING_API_URL}?token=${encodeURIComponent(env.SCREENING_API_TOKEN)}`).then(r => r.json());
+      return (screeningRes.rows || []).map(r => ({ id: r.id, name: r.name, address: r.address }));
+    },
+    callCreateCustomer: async ({ requestId: rid, name: n, addr: a, tel: t, keyManTitle: kt, keyManName: kn, owner: o, lat: la, lng: ln }) => {
+      return fetch(env.GAS_VISIT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          // source: '外勤新增'（跟漏斗頁的 '漏斗頁建立' 區分來源，2026-12-03 使用者要求獨立
+          // 來源字串）——GAS 端 handleNewPharmacyOnce_ 只在收到非空字串時才用它覆蓋原本的
+          // 「App現場建檔」判斷，pharmacy-visit-app 沒帶這個欄位，行為不受影響。
+          action: 'newPharmacy', requestId: rid, name: n, addr: a, tel: t || '',
+          keyManTitle: kt || '', keyManName: kn || '', owner: o || '我', lat: la || '', lng: ln || '',
+          source: '外勤新增',
+        }),
+        redirect: 'follow',
+      }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));
+    },
+    invalidatePharmacyCache: () => invalidateGvizCache_(env, env.SHEET_PHARMACY, '新客戶資料表_AppSheet'),
+    checkCustomerIdUsable: async (customerId) => {
+      // 這裡沒有 storeId（這家店不在開發中流程裡），不用像 checkConfirmedCustomerId_ 那樣查
+      // 「代號是否已被別家開發中店用在轉正式紀錄裡」——那個檢查只對漏斗轉正式有意義。只確認
+      // 新客戶資料表真的讀得到這個剛建立的代號；讀不到一律當成「可能是 gviz 短暫延遲」值得重試。
+      const pharmaciesRes = await handleGetPharmacies(null, env, ctx).then(r => r.json());
+      const exists = (pharmaciesRes.pharmacies || []).some(p => p.id === customerId);
+      return exists ? { ok: true } : { ok: false, error: `新客戶資料表找不到代號：${customerId}，請確認有沒有打錯字`, retryable: true };
+    },
     sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
   });
 

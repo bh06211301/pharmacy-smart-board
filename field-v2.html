@@ -318,6 +318,33 @@
         <label style="display:flex;align-items:center;gap:8px;margin-top:var(--sr-space-3)">
           <input type="checkbox" id="record-other-manual-dad"> 這是老爸的店
         </label>
+        <div class="stop-sub" style="margin-top:var(--sr-space-2)">只記這次拜訪，不建檔。要建立正式客戶代號（例如老爸的店）請用下面「新增正式客戶」。</div>
+
+        <!-- 外勤「新增正式客戶」（2026-12-03）：跟上面手動輸入記錄拜訪完全獨立——這裡是真的
+             要建檔拿正式代號，建立成功後直接接續記錄拜訪，不會再走手動輸入的補紀錄路徑。 -->
+        <button type="button" class="btn" id="record-other-create-customer-btn" style="margin-top:var(--sr-space-4)">＋ 新增正式客戶</button>
+        <div id="record-other-create-customer-form" hidden style="margin-top:var(--sr-space-3)">
+          <input type="text" id="cc-name" placeholder="店名（必填）">
+          <input type="text" id="cc-addr" placeholder="地址（必填）" style="margin-top:var(--sr-space-2)">
+          <input type="text" id="cc-tel" placeholder="電話（選填）" style="margin-top:var(--sr-space-2)">
+          <input type="text" id="cc-keyman-title" placeholder="職稱（選填，例如：藥師）" style="margin-top:var(--sr-space-2)">
+          <input type="text" id="cc-keyman-name" placeholder="姓名（選填）" style="margin-top:var(--sr-space-2)">
+          <label style="display:flex;align-items:center;gap:8px;margin-top:var(--sr-space-3)">
+            <input type="checkbox" id="cc-owner-dad"> 這是老爸的店
+          </label>
+          <button type="button" class="inline-link" id="cc-use-location" style="margin-top:var(--sr-space-2)">📍 用目前位置</button>
+          <div id="cc-location-status" class="stop-sub" style="margin-top:4px"></div>
+
+          <div id="cc-duplicate-panel" hidden style="margin-top:var(--sr-space-3)">
+            <div id="cc-duplicate-message" class="dad-note"></div>
+            <div id="cc-duplicate-candidates" class="choice-group" style="margin-top:var(--sr-space-2)"></div>
+            <button type="button" class="btn" id="cc-not-duplicate-btn" style="margin-top:var(--sr-space-2)">不是，仍然新建</button>
+            <a class="btn" id="cc-goto-funnel-btn" href="funnel.html" target="_blank" hidden style="margin-top:var(--sr-space-2);display:block;text-align:center">前往漏斗頁建立</a>
+          </div>
+
+          <div id="cc-error" class="dad-note" hidden style="margin-top:var(--sr-space-2)"></div>
+          <button type="button" class="btn primary lg" id="cc-submit-btn" style="margin-top:var(--sr-space-4)">建立正式客戶</button>
+        </div>
       </div>
 
       <div class="section-label" style="margin-top:var(--sr-space-4)">拜訪日期</div>
@@ -3435,6 +3462,7 @@ function fv2EnterRecordOther_() {
   document.getElementById('record-other-manual-name').value = '';
   document.getElementById('record-other-manual-addr').value = '';
   document.getElementById('record-other-manual-dad').checked = false;
+  fv2CloseCreateCustomerForm_();
   const dateInput = document.getElementById('record-other-date');
   dateInput.max = todayStr_(); // 不能選未來
   dateInput.value = todayStr_();
@@ -3550,6 +3578,171 @@ document.getElementById('record-other-next').addEventListener('click', () => {
     showScreen('3-record-customer');
   }
 });
+
+// ---- 外勤「新增正式客戶」（1b-record-other 手動輸入分頁，2026-12-03）----
+// 使用情境：站在老爸的店門口要建檔，原本只能回 AppSheet 手動建。跟上面手動輸入「記錄拜訪
+// （不建檔）」完全獨立——這裡是真的要拿正式代號，呼叫 POST /api/customers/create
+// （field-create-customer-logic.js 的 runFieldCreateCustomer_，重用漏斗頁「建立正式客戶並
+// 轉正式」同一套建客戶核心）。建立成功後直接接續「記錄拜訪」走 record-customer 路徑帶新代號，
+// 不會再走手動輸入原本的 record-newstore 路徑。requestId 在使用者第一次按下送出時產生，重試
+// （含 409 的「不是，仍然新建」）沿用同一個，不會換 requestId 重新建立。
+let FV2CreateCustomerRequestId_ = null;
+let FV2CreateCustomerSubmitting_ = false;
+let FV2CreateCustomerLat_ = null;
+let FV2CreateCustomerLng_ = null;
+
+function fv2CloseCreateCustomerForm_() {
+  document.getElementById('record-other-create-customer-form').hidden = true;
+  document.getElementById('record-other-create-customer-btn').hidden = false;
+}
+function fv2OpenCreateCustomerForm_() {
+  document.getElementById('record-other-create-customer-form').hidden = false;
+  document.getElementById('record-other-create-customer-btn').hidden = true;
+  document.getElementById('cc-name').value = '';
+  document.getElementById('cc-addr').value = '';
+  document.getElementById('cc-tel').value = '';
+  document.getElementById('cc-keyman-title').value = '';
+  document.getElementById('cc-keyman-name').value = '';
+  document.getElementById('cc-owner-dad').checked = false;
+  document.getElementById('cc-location-status').textContent = '';
+  document.getElementById('cc-duplicate-panel').hidden = true;
+  document.getElementById('cc-error').hidden = true;
+  FV2CreateCustomerRequestId_ = null;
+  FV2CreateCustomerLat_ = null;
+  FV2CreateCustomerLng_ = null;
+  const btn = document.getElementById('cc-submit-btn');
+  btn.disabled = false;
+  btn.textContent = '建立正式客戶';
+}
+document.getElementById('record-other-create-customer-btn')?.addEventListener('click', fv2OpenCreateCustomerForm_);
+
+// 使用者主動按才定位（不像到店頁那支會自動量一次），失敗/拒絕都不阻擋建檔，只是沒有座標。
+document.getElementById('cc-use-location')?.addEventListener('click', () => {
+  const statusEl = document.getElementById('cc-location-status');
+  if (!navigator.geolocation) { statusEl.textContent = '這個裝置/瀏覽器不支援定位（不影響建檔，可以不填）'; return; }
+  statusEl.textContent = '定位中…';
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      FV2CreateCustomerLat_ = pos.coords.latitude;
+      FV2CreateCustomerLng_ = pos.coords.longitude;
+      statusEl.textContent = `已取得位置（誤差約 ${Math.round(pos.coords.accuracy)} 公尺）`;
+    },
+    () => { statusEl.textContent = '無法取得定位，請確認已允許網站使用位置（不影響建檔，可以不填）'; },
+  );
+});
+
+// 409（重複）畫面：一般重複給候選清單＋「不是，仍然新建」；篩選分頁已有這家店給導向漏斗頁的
+// 按鈕（不提供「仍然新建」，要先去漏斗頁處理，避免兩邊不同步）。
+function fv2RenderCreateCustomerDuplicate_(data) {
+  const panel = document.getElementById('cc-duplicate-panel');
+  const msgEl = document.getElementById('cc-duplicate-message');
+  const candEl = document.getElementById('cc-duplicate-candidates');
+  const gotoBtn = document.getElementById('cc-goto-funnel-btn');
+  const notDupBtn = document.getElementById('cc-not-duplicate-btn');
+  panel.hidden = false;
+  msgEl.textContent = data.error || (data.inScreening ? '這家已在新店開發裡' : '找到可能相似的既有客戶');
+  if (data.inScreening) {
+    candEl.innerHTML = '';
+    gotoBtn.hidden = false;
+    notDupBtn.hidden = true;
+  } else {
+    gotoBtn.hidden = true;
+    notDupBtn.hidden = false;
+    const candidates = data.candidates || [];
+    candEl.innerHTML = candidates.map(c => `
+      <div class="choice" data-cc-candidate-id="${escapeHtml_(c.id)}">
+        <div><div>${escapeHtml_(c.id)}　${escapeHtml_(c.name)}</div><div class="stop-sub">${escapeHtml_(c.address || '—')}</div></div>
+      </div>`).join('');
+    candEl.querySelectorAll('[data-cc-candidate-id]').forEach(elm => {
+      elm.addEventListener('click', () => {
+        // 就是這家，用它記錄：改走搜尋客戶那條 record-customer 路徑帶既有代號，不建立新客戶。
+        const id = elm.dataset.ccCandidateId;
+        const c = candidates.find(x => x.id === id);
+        FV2RecordOtherSelection_ = { kind: 'customer', storeId: id, name: c ? c.name : id, address: c ? c.address : '' };
+        fv2CloseCreateCustomerForm_();
+        document.getElementById('record-other-next').disabled = false;
+        document.getElementById('record-other-next').click();
+      });
+    });
+  }
+}
+
+async function fv2SubmitCreateCustomer_(overrideDuplicate) {
+  if (FV2CreateCustomerSubmitting_) return;
+  const name = document.getElementById('cc-name').value.trim();
+  const addr = document.getElementById('cc-addr').value.trim();
+  const errEl = document.getElementById('cc-error');
+  errEl.hidden = true;
+  if (!name) { errEl.textContent = '店名必填'; errEl.hidden = false; return; }
+  if (!addr) { errEl.textContent = '地址必填'; errEl.hidden = false; return; }
+
+  const isDad = document.getElementById('cc-owner-dad').checked;
+  const owner = isDad ? '老爸' : '我';
+  if (!overrideDuplicate && !window.confirm(`將在客戶資料表建立新客戶：${name}／${addr}／${owner}。此動作會新增一筆正式客戶資料，要繼續嗎？`)) return;
+
+  if (!FV2CreateCustomerRequestId_) FV2CreateCustomerRequestId_ = genRequestId_();
+
+  const payload = {
+    requestId: FV2CreateCustomerRequestId_, name, addr,
+    tel: document.getElementById('cc-tel').value.trim(),
+    keyManTitle: document.getElementById('cc-keyman-title').value.trim(),
+    keyManName: document.getElementById('cc-keyman-name').value.trim(),
+    owner, lat: FV2CreateCustomerLat_, lng: FV2CreateCustomerLng_,
+  };
+  if (overrideDuplicate) payload.overrideDuplicate = true;
+
+  if (IS_TEST_MODE) {
+    fv2TestBlockedLog_('新增正式客戶', payload);
+    fv2Toast_('測試模式未送出');
+    return;
+  }
+
+  FV2CreateCustomerSubmitting_ = true;
+  const btn = document.getElementById('cc-submit-btn');
+  btn.disabled = true;
+  btn.textContent = '送出中…';
+  document.getElementById('cc-duplicate-panel').hidden = true;
+
+  try {
+    const resp = await fetch(`${WORKER}/api/customers/create`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (resp.status === 409) {
+      fv2RenderCreateCustomerDuplicate_(data);
+      btn.disabled = false;
+      btn.textContent = '建立正式客戶';
+      return;
+    }
+    if (!resp.ok || !data.success) throw new Error(data.error || '未知錯誤');
+
+    // 建立成功：直接接續「記錄拜訪」，走 record-customer 路徑帶新代號（不要再走手動輸入原本
+    // 的 record-newstore 路徑）。先帶 fresh=1 重抓一次客戶清單，確保新代號馬上查得到。
+    await fv2RefetchPharmacies_();
+    fv2Toast_(`已建立新客戶（代號 ${data.customerId}）`);
+    fv2CloseCreateCustomerForm_();
+    FV2.currentStoreId = data.customerId;
+    FV2.recordVisitDate = todayStr_();
+    FV2.recordSkipMarkToday = true; // 新建客戶不在今日行程裡，不標記今日行程狀態
+    FV2.recordSkipFunnelResult = true; // 不是從漏斗頁來的店，不呼叫/api/funnel/result
+    FV2.recordManualDad = false;
+    FV2.currentFollowups = [];
+    FV2.currentDetail = null;
+    fv2RenderRecordCustomer(data.customerId);
+    showScreen('3-record-customer');
+  } catch (e) {
+    // 建立失敗（含記錄拜訪之前任何一步）：留在這個畫面、不清表單，重按一次送出沿用同一個
+    // requestId，GAS 端 newPharmacy 的冪等保護同一個 requestId 不會重複建立。
+    errEl.textContent = '建立失敗：' + e.message + '（可以重試，不會重複建立）';
+    errEl.hidden = false;
+    btn.disabled = false;
+    btn.textContent = '建立正式客戶';
+  } finally {
+    FV2CreateCustomerSubmitting_ = false;
+  }
+}
+document.getElementById('cc-submit-btn')?.addEventListener('click', () => fv2SubmitCreateCustomer_(false));
+document.getElementById('cc-not-duplicate-btn')?.addEventListener('click', () => fv2SubmitCreateCustomer_(true));
 
 // 4a 順路補一家：haversine 篩 2 公里內，倍數>=1，今天還不在清單裡，最多3家，個別用 Routes API 算多花幾分
 async function fv2RenderNearby_() {
