@@ -6,6 +6,13 @@
 
 export const CREATE_CUSTOMER_ALLOWED_STAGES_ = ['發現', '初訪後', '二訪後'];
 
+// 2026-12-02（審查修正）：建立客戶後立刻檢查代號可不可用，讀的是新客戶資料表 gviz，即使
+// invalidatePharmacyCache 已經清掉 KV，gviz 本身（Google 那一端）仍可能有短暫的讀取延遲，
+// 導致剛建好的代號還讀不到、誤判成「找不到代號」。只對「找不到代號」這種暫時性狀況重試，
+// 「代號已被其他店使用」是確定性的衝突，重試沒有意義，不重試。
+export const CUSTOMER_USABLE_RETRY_COUNT_ = 3;
+export const CUSTOMER_USABLE_RETRY_DELAY_MS_ = 1500;
+
 export function validateCreateCustomerInput_(body) {
   if (!body || !body.storeId) return { ok: false, error: '缺少 storeId' };
   if (!body.name) return { ok: false, error: '缺少 name（店名）' };
@@ -77,6 +84,7 @@ export async function runFunnelCreateCustomer_({
   storeId, requestId, name, addr, tel, keyManTitle, keyManName, owner, lat, lng, overrideDuplicate,
   fetchScreeningRow, fetchFreshPharmacies, callCreateCustomer, invalidatePharmacyCache,
   checkCustomerIdUsable, callAddStageHistory, invalidateHistoryCache, writeScreeningStage,
+  sleep,
 }) {
   const inputCheck = validateCreateCustomerInput_({ storeId, name, addr, requestId });
   if (!inputCheck.ok) return { status: 400, body: { error: inputCheck.error } };
@@ -110,7 +118,16 @@ export async function runFunnelCreateCustomer_({
 
   await invalidatePharmacyCache();
 
-  const usable = await checkCustomerIdUsable(customerId);
+  // 只對「找不到代號」（reason/retryable 由呼叫端的 checkCustomerIdUsable 判斷）重試，最多
+  // CUSTOMER_USABLE_RETRY_COUNT_ 次，每次間隔 CUSTOMER_USABLE_RETRY_DELAY_MS_、重試前先清一次
+  // 快取（可能剛好介於上一次清除跟這次檢查之間又被別的請求讀暖了）。「代號已被其他店使用」
+  // 這類確定性錯誤（usable.retryable !== true）不重試，直接走失敗分支。
+  let usable = await checkCustomerIdUsable(customerId);
+  for (let attempt = 0; attempt < CUSTOMER_USABLE_RETRY_COUNT_ && !usable.ok && usable.retryable; attempt++) {
+    await sleep(CUSTOMER_USABLE_RETRY_DELAY_MS_);
+    await invalidatePharmacyCache();
+    usable = await checkCustomerIdUsable(customerId);
+  }
   if (!usable.ok) {
     return {
       status: 502,

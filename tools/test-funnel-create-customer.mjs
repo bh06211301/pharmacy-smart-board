@@ -6,6 +6,7 @@
 import {
   CREATE_CUSTOMER_ALLOWED_STAGES_, validateCreateCustomerInput_,
   normalizeForMatch_, suggestCustomerMatches_, runFunnelCreateCustomer_,
+  CUSTOMER_USABLE_RETRY_COUNT_, CUSTOMER_USABLE_RETRY_DELAY_MS_,
 } from '../funnel-create-customer-logic.js';
 
 let pass = 0, fail = 0;
@@ -47,19 +48,30 @@ function makeMockDeps_(overrides = {}) {
     pharmacies: [],
     createResult: { success: true, customerId: 'C099' },
     usableResult: { ok: true },
+    usableResults: null, // 依序回應陣列（重試測試用），優先於 usableResult；超出陣列長度就重複用最後一個
     historyResult: { success: true, eventId: 'H001' },
     screeningStepResult: { status: 200, body: { success: true, stage: '轉正式' } },
   };
   const cfg = { ...defaults, ...overrides };
+  let usableCallIndex = 0;
   const deps = {
     fetchScreeningRow: async () => { calls.push(['fetchScreeningRow']); return cfg.row; },
     fetchFreshPharmacies: async () => { calls.push(['fetchFreshPharmacies']); return cfg.pharmacies; },
     callCreateCustomer: async (args) => { calls.push(['callCreateCustomer', args]); return cfg.createResult; },
     invalidatePharmacyCache: async () => { calls.push(['invalidatePharmacyCache']); },
-    checkCustomerIdUsable: async (id) => { calls.push(['checkCustomerIdUsable', id]); return cfg.usableResult; },
+    checkCustomerIdUsable: async (id) => {
+      calls.push(['checkCustomerIdUsable', id]);
+      if (cfg.usableResults) {
+        const r = cfg.usableResults[Math.min(usableCallIndex, cfg.usableResults.length - 1)];
+        usableCallIndex++;
+        return r;
+      }
+      return cfg.usableResult;
+    },
     callAddStageHistory: async (args) => { calls.push(['callAddStageHistory', args]); return cfg.historyResult; },
     invalidateHistoryCache: async () => { calls.push(['invalidateHistoryCache']); },
     writeScreeningStage: async (args) => { calls.push(['writeScreeningStage', args]); return cfg.screeningStepResult; },
+    sleep: async (ms) => { calls.push(['sleep', ms]); }, // 測試用假 sleep，不是真的等待
   };
   return { deps, calls };
 }
@@ -172,6 +184,55 @@ const BASE_ARGS = { storeId: 'S001', requestId: 'R001', name: '測試新店', ad
   check('4j：success 仍是 false（不誤判成功）', result.body.success === false);
 }
 
+// 4k. 代號可用性檢查：第一次「找不到」(retryable) 但重試一次就成功——驗證重試迴圈、
+// 每次重試前清快取、sleep 間隔常數、不重複呼叫 callCreateCustomer
+{
+  const { deps, calls } = makeMockDeps_({
+    usableResults: [
+      { ok: false, error: '新客戶資料表找不到代號：C099', retryable: true },
+      { ok: true },
+    ],
+  });
+  const result = await runFunnelCreateCustomer_({ ...BASE_ARGS, ...deps });
+  check('4k：重試後成功，回 200', result.status === 200 && result.body.success === true);
+  check('4k：checkCustomerIdUsable 總共呼叫 2 次（第1次失敗+1次重試成功）',
+    calls.filter(c => c[0] === 'checkCustomerIdUsable').length === 2);
+  check('4k：sleep 只呼叫 1 次（對應 1 次重試），間隔為常數值',
+    calls.filter(c => c[0] === 'sleep').length === 1 && calls.find(c => c[0] === 'sleep')[1] === CUSTOMER_USABLE_RETRY_DELAY_MS_);
+  check('4k：invalidatePharmacyCache 共 2 次（建立後一次 + 重試前一次）',
+    calls.filter(c => c[0] === 'invalidatePharmacyCache').length === 2);
+  check('4k：只呼叫一次 callCreateCustomer（沒有因為重試而重新建立客戶）',
+    calls.filter(c => c[0] === 'callCreateCustomer').length === 1);
+}
+
+// 4l. 代號可用性檢查：重試 CUSTOMER_USABLE_RETRY_COUNT_ 次都失敗（找不到代號）→ 走既有補救分支，
+// 總共檢查 1(初次)+重試次數 次
+{
+  const { deps, calls } = makeMockDeps_({
+    usableResults: [{ ok: false, error: '新客戶資料表找不到代號：C099', retryable: true }],
+  });
+  const result = await runFunnelCreateCustomer_({ ...BASE_ARGS, ...deps });
+  check('4l：重試全部失敗，回 502', result.status === 502);
+  check('4l：回應帶 customerId 跟 created:true（補救分支）', result.body.customerId === 'C099' && result.body.created === true);
+  check(`4l：checkCustomerIdUsable 總共呼叫 ${CUSTOMER_USABLE_RETRY_COUNT_ + 1} 次（初次 + ${CUSTOMER_USABLE_RETRY_COUNT_} 次重試）`,
+    calls.filter(c => c[0] === 'checkCustomerIdUsable').length === CUSTOMER_USABLE_RETRY_COUNT_ + 1);
+  check(`4l：sleep 呼叫 ${CUSTOMER_USABLE_RETRY_COUNT_} 次`, calls.filter(c => c[0] === 'sleep').length === CUSTOMER_USABLE_RETRY_COUNT_);
+  check('4l：不會繼續寫階段歷程', !calls.some(c => c[0] === 'callAddStageHistory'));
+  check('4l：只呼叫一次 callCreateCustomer', calls.filter(c => c[0] === 'callCreateCustomer').length === 1);
+}
+
+// 4m. 代號可用性檢查：失敗原因是「已被其他店使用」（retryable:false）→ 完全不重試，立刻走失敗分支
+{
+  const { deps, calls } = makeMockDeps_({
+    usableResult: { ok: false, error: '代號 C099 已經被另一家開發中的店（S999 其他店）用在轉正式紀錄裡', retryable: false },
+  });
+  const result = await runFunnelCreateCustomer_({ ...BASE_ARGS, ...deps });
+  check('4m：被占用時回 502', result.status === 502);
+  check('4m：checkCustomerIdUsable 只呼叫 1 次（不重試）', calls.filter(c => c[0] === 'checkCustomerIdUsable').length === 1);
+  check('4m：sleep 完全沒被呼叫', !calls.some(c => c[0] === 'sleep'));
+  check('4m：錯誤訊息包含「已經被」（沿用原始錯誤字串）', /已經被/.test(result.body.error));
+}
+
 // ===== 5. GAS 端冪等鏡像：PlannerActions.js 的 withRequestDedup_/peekDedupCache_ +
 // VisitAppWebhook.js 的 handleNewPharmacyOnce_（鎖 + 鎖內再查一次 dedup 快取 + source 覆寫
 // 判斷）。.gs 檔無法直接 import，鏡像一份完整的兩層保護，驗證「同一 requestId 重送不重複執行」
@@ -197,8 +258,10 @@ function withRequestDedup_MIRROR_(cache, requestId, fn) {
   return output;
 }
 // lockState：{ canAcquire: boolean, appendCount: number }——模擬 LockService.getScriptLock()。
-// handleNewPharmacyOnceMirror_ 對應真正的 handleNewPharmacyOnce_：鎖取不到就 throw（不回傳值，
-// 這樣 withRequestDedup_MIRROR_ 就不會快取這次失敗），鎖內先 peek 一次 dedup 快取。
+// handleNewPharmacyOnceMirror_ 對應真正的 handleNewPharmacyOnce_（2026-12-02 審查修正後版本）：
+// 鎖取不到就 throw（不回傳值，這樣 withRequestDedup_MIRROR_ 就不會快取這次失敗），鎖內先 peek
+// 一次 dedup 快取，成功路徑在 return 之前自己把結果寫進同一份快取——不是等 withRequestDedup_
+// 在外層、鎖釋放之後才寫，這樣才能關閉「鎖釋放到外層寫快取」之間的空窗（見 5g）。
 function handleNewPharmacyOnceMirror_(cache, lockState, data) {
   const { requestId, source } = data;
   if (!lockState.canAcquire) {
@@ -209,7 +272,9 @@ function handleNewPharmacyOnceMirror_(cache, lockState, data) {
   lockState.appendCount++;
   const customerId = 'C' + lockState.appendCount;
   const sourceUsed = source || 'App現場建檔';
-  return { success: true, customerId, source: sourceUsed };
+  const output = { success: true, customerId, source: sourceUsed };
+  if (requestId) cache.put(dedupCacheKey_MIRROR_(requestId), output); // 鎖內先寫快取，才 return
+  return output;
 }
 function runCreateMirror_(cache, lockState, requestId, source) {
   try {
@@ -285,6 +350,34 @@ function runCreateMirror_(cache, lockState, requestId, source) {
   check('5f：沒帶 source 時維持原本「App現場建檔」', withoutSource.source === 'App現場建檔');
   const emptySource = runCreateMirror_(cache, lockState, 'REQ-F3', '');
   check('5f：source 是空字串時當作沒帶，維持原本「App現場建檔」', emptySource.source === 'App現場建檔');
+}
+
+// 5g.（本輪審查修正）關閉並發空窗：模擬 A、B 兩個同 requestId 的請求都已經繞過
+// withRequestDedup_ 外層的 cache.get（代表兩者幾乎同時到達，都在對方寫入外層快取之前通過了
+// 檢查），直接依序呼叫 handleNewPharmacyOnceMirror_（代表兩者依序拿到鎖）——不經過
+// runCreateMirror_/withRequestDedup_MIRROR_，才能真正重現「外層快取還沒寫」的情境。
+// 修正前：鎖內只 peek 外層快取，寫入要等 fn() 全部返回後才由 withRequestDedup_ 做，A 做完、
+// B 進鎖的時候還查不到，B 會真的再建立一次（這是本輪要關閉的空窗）。
+// 修正後：A 在鎖內自己先寫快取才 return，B 進鎖查得到，不會真的建立第二次。
+{
+  const cache = makeMirrorCache_();
+  const lockState = { canAcquire: true, appendCount: 0 };
+  const resultA = handleNewPharmacyOnceMirror_(cache, lockState, { requestId: 'REQ-G' }); // A：依序拿到鎖，跑完
+  const resultB = handleNewPharmacyOnceMirror_(cache, lockState, { requestId: 'REQ-G' }); // B：A釋放鎖後立刻拿到鎖
+  check('5g：A、B 用同一個 requestId，只實際建立一次（空窗已關閉）', lockState.appendCount === 1);
+  check('5g：B 拿到的是 A 的結果（不是新建一筆）', resultB.customerId === resultA.customerId && resultA.customerId === 'C1');
+}
+
+// 5h. 失敗路徑（取不到鎖）不會寫入 dedup 快取——直接用 peekDedupCache_MIRROR_ 檢查該 requestId
+// 底下完全沒有任何東西，跟 5e（透過外層 withRequestDedup_ 驗證可以重試成功）互補，這裡驗證的
+// 是更底層的「鎖內那份快取」本身沒有被污染。
+{
+  const cache = makeMirrorCache_();
+  const lockState = { canAcquire: false, appendCount: 0 };
+  let threw = false;
+  try { handleNewPharmacyOnceMirror_(cache, lockState, { requestId: 'REQ-H' }); } catch (e) { threw = true; }
+  check('5h：取不到鎖時會 throw', threw);
+  check('5h：失敗路徑沒有寫入 dedup 快取', peekDedupCache_MIRROR_(cache, 'REQ-H') === null);
 }
 
 // ===== 6. funnel.html 前端文字鏡像：確認視窗文字、409 候選清單呈現。funnel.html 無法直接

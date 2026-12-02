@@ -5664,17 +5664,21 @@ async function handleFunnelResult(request, env, ctx) {
 // 抽成共用函式：handleFunnelResult 的 confirmed 分支、/api/funnel/create-customer 建立客戶
 // 後要轉正式前都要做這個檢查（後者理論上不會撞到重複，因為代號剛建立，但仍照同一套邏輯跑，
 // 不另開特例）。
+// reason 欄位（2026-12-02 補）：'not_found'（代號查不到，可能只是 gviz 短暫還沒反映剛建立的
+// 新客戶，值得重試）或 'already_used'（確定性的衝突，重試沒有意義）——給
+// /api/funnel/create-customer 的重試邏輯判斷用，handleFunnelResult 的 confirmed 分支不理會
+// 這個欄位，行為不變。
 async function checkConfirmedCustomerId_(storeId, customerId, env, ctx) {
   const pharmaciesRes = await handleGetPharmacies(null, env, ctx).then(r => r.json());
   const exists = (pharmaciesRes.pharmacies || []).some(p => p.id === customerId);
-  if (!exists) return { error: `新客戶資料表找不到代號：${customerId}，請確認有沒有打錯字` };
+  if (!exists) return { error: `新客戶資料表找不到代號：${customerId}，請確認有沒有打錯字`, reason: 'not_found' };
   const historyRowsForDupCheck = env.SHEET_PLANNER ? await fetchGvizRows(env.SHEET_PLANNER, '階段歷程', env, ctx) : [];
   const dup = historyRowsForDupCheck.find(h =>
     h.get('到階段') === '轉正式' && h.get('正式代號') === customerId && h.get('店代號') !== storeId);
   if (dup) {
-    return { error: `代號 ${customerId} 已經被另一家開發中的店（${dup.get('店代號')} ${dup.get('店名')}）用在轉正式紀錄裡，請確認是不是打錯代號` };
+    return { error: `代號 ${customerId} 已經被另一家開發中的店（${dup.get('店代號')} ${dup.get('店名')}）用在轉正式紀錄裡，請確認是不是打錯代號`, reason: 'already_used' };
   }
-  return { error: null };
+  return { error: null, reason: null };
 }
 
 // 第二步：寫篩選分頁階段，失敗時核對真正狀態再決定要不要回滾（見 verifyScreeningStage_ 註解）。
@@ -5765,7 +5769,9 @@ async function handleFunnelCreateCustomer(request, env, ctx) {
     invalidatePharmacyCache: () => invalidateGvizCache_(env, env.SHEET_PHARMACY, '新客戶資料表_AppSheet'),
     checkCustomerIdUsable: async (customerId) => {
       const dupCheck = await checkConfirmedCustomerId_(storeId, customerId, env, ctx);
-      return dupCheck.error ? { ok: false, error: dupCheck.error } : { ok: true };
+      // retryable：只有「找不到代號」值得重試（gviz 短暫讀取延遲），「已被其他店使用」是
+      // 確定性衝突，不重試——見 funnel-create-customer-logic.js 的重試迴圈。
+      return dupCheck.error ? { ok: false, error: dupCheck.error, retryable: dupCheck.reason === 'not_found' } : { ok: true };
     },
     callAddStageHistory: async ({ storeId: sid, storeName, fromStage, toStage, customerId, requestId: rid }) => {
       return fetch(env.GAS_VISIT_URL, {
@@ -5781,6 +5787,7 @@ async function handleFunnelCreateCustomer(request, env, ctx) {
     invalidateHistoryCache: () => invalidateGvizCache_(env, env.SHEET_PLANNER, '階段歷程'),
     writeScreeningStage: ({ storeId: sid, fromStage, toStage, historyEventId }) =>
       writeScreeningStageStep_({ storeId: sid, fromStage, toStage, stageAction: 'confirm', dropReason: null, historyEventId, env }),
+    sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
   });
 
   return json(result.body, result.status);
