@@ -166,6 +166,36 @@ function makeRow(over) {
 }
 
 // ============================================================
+// 6b. remove → 立即 restore：還原要用 remove 回傳的「新」updatedAt（rev-1），不是移除前的舊值
+// （rev-0），不然還原送出時 expectedUpdatedAt 對不上試算表目前值，會被誤判成衝突。這裡複製
+// field-v2.html 的實際寫法：fv2RemoveStopToday_ 用 Object.assign(row, resp.row) 把伺服器回傳的
+// 新 updatedAt 寫回同一個 row 物件，fv2RestoreStopToday_ 的 entry 就是那個被 mutate 過的 row。
+// ============================================================
+{
+  const sheetRows = [{ storeId: 'A', address: '', name: '甲店', source: '錨點', status: '待去', updatedAt: 'rev-0' }];
+  const mockGas = makeMockGas_(sheetRows);
+  const row = makeRow({ storeId: 'A', status: '待去', updatedAt: 'rev-0' }); // 模擬 FV2.todayRows 裡的那個 row 物件
+
+  // 模擬 fv2RemoveStopToday_：patch 狀態=移除，成功後 Object.assign(row, resp.row)
+  const removeResp = await mockGas({ storeId: 'A', patch: { 狀態: '移除' }, requestId: 'fv2-remove-1', expectedUpdatedAt: row.updatedAt });
+  assertEqual('移除成功，沒有 conflict', !!removeResp.success && !removeResp.conflict, true);
+  Object.assign(row, removeResp.row); // row.updatedAt 現在是 rev-1（新值），不是 rev-0
+
+  // 模擬 fv2RestoreStopToday_：用剛剛被 mutate 過的 row 當 entry，expectedUpdatedAt 帶 row.updatedAt（rev-1）
+  const restoreResp = await mockGas({ storeId: 'A', patch: { 狀態: '待去' }, requestId: 'fv2-restore-1', expectedUpdatedAt: row.updatedAt });
+  assertEqual('立即還原：expectedUpdatedAt 用新值（rev-1）對得上，不會觸發 conflict', !!restoreResp.conflict, false);
+  assertEqual('還原成功，狀態變回待去', restoreResp.row.status, '待去');
+
+  // 反例：如果還原錯用移除前的舊值（rev-0）會怎樣——驗證 mock 本身的衝突判斷邏輯是對的，
+  // 證明上面「用新值」這件事真的有意義，不是巧合通過。
+  const sheetRows2 = [{ storeId: 'B', address: '', status: '待去', updatedAt: 'rev-0' }];
+  const mockGas2 = makeMockGas_(sheetRows2);
+  await mockGas2({ storeId: 'B', patch: { 狀態: '移除' }, requestId: 'fv2-remove-2', expectedUpdatedAt: 'rev-0' });
+  const badRestore = await mockGas2({ storeId: 'B', patch: { 狀態: '待去' }, requestId: 'fv2-restore-2', expectedUpdatedAt: 'rev-0' }); // 故意用舊值
+  assertEqual('反例：還原若誤用移除前的舊 updatedAt，會被判定成 conflict（證明新值是必要的）', !!badRestore.conflict, true);
+}
+
+// ============================================================
 // 7. 失敗回復：標記移除失敗時，畫面清單不應該被清掉（field-v2.html 的做法是先等伺服器回應
 // 成功才 splice，不是先樂觀移除再回滾——這裡驗證「失敗」分支完全沒有觸碰陣列）
 // ============================================================
