@@ -38,6 +38,7 @@ import {
   buildUndoneSummary_,
   runFunnelUndo_,
 } from './funnel-undo-logic.js';
+import { runFunnelCreateCustomer_ } from './funnel-create-customer-logic.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_MODEL_PRO = 'gemini-3.5-flash-lite';
@@ -405,6 +406,12 @@ async function routeRequest_(request, env, ctx, path) {
       // ★ A10「撤銷上一筆記結果」（分支 feature/funnel-undo，2026-12-01）：見 handleFunnelUndo 註解
       if (path === '/api/funnel/undo' && request.method === 'POST') {
         return await handleFunnelUndo(request, env, ctx);
+      }
+
+      // ★ A10「建立正式客戶並轉正式」（分支 feature/funnel-create-customer，2026-12-02）：見
+      // handleFunnelCreateCustomer 註解。受保護路由（X-Access-Key），不在白名單。
+      if (path === '/api/funnel/create-customer' && request.method === 'POST') {
+        return await handleFunnelCreateCustomer(request, env, ctx);
       }
 
       // ★ A5 本週：7 天概況（跑哪區/已確定路線/日曆事件）＋這週要做的（逾期客戶/待追蹤/請款待收）
@@ -5612,17 +5619,8 @@ async function handleFunnelResult(request, env, ctx) {
   } else { // confirmed
     if (idx < 0 || idx > 2) return json({ error: '目前階段不允許確認已建檔（必須是發現～二訪後之一）' }, 400);
     if (!customerId) return json({ error: '缺少 customerId' }, 400);
-    const pharmaciesRes = await handleGetPharmacies(null, env, ctx).then(r => r.json());
-    const exists = (pharmaciesRes.pharmacies || []).some(p => p.id === customerId);
-    if (!exists) return json({ error: `新客戶資料表找不到代號：${customerId}，請確認有沒有打錯字` }, 400);
-    // 2026-11-02 使用者要求：同一個正式代號不能被兩家開發中的店拿去轉正式（階段歷程裡已經有
-    // 「到階段=轉正式」且「正式代號」相同、但店代號不同的紀錄，就擋下，避免同一個代號記錯店）
-    const historyRowsForDupCheck = env.SHEET_PLANNER ? await fetchGvizRows(env.SHEET_PLANNER, '階段歷程', env, ctx) : [];
-    const dup = historyRowsForDupCheck.find(h =>
-      h.get('到階段') === '轉正式' && h.get('正式代號') === customerId && h.get('店代號') !== storeId);
-    if (dup) {
-      return json({ error: `代號 ${customerId} 已經被另一家開發中的店（${dup.get('店代號')} ${dup.get('店名')}）用在轉正式紀錄裡，請確認是不是打錯代號` }, 400);
-    }
+    const dupCheck = await checkConfirmedCustomerId_(storeId, customerId, env, ctx);
+    if (dupCheck.error) return json({ error: dupCheck.error }, 400);
     toStage = '轉正式';
     stageAction = 'confirm';
   }
@@ -5654,34 +5652,145 @@ async function handleFunnelResult(request, env, ctx) {
     return json({ success: true, stageUpdated: false, historyWritten: true, stage: fromStage });
   }
 
-  // 第二步：寫篩選分頁階段
+  // 第二步：寫篩選分頁階段——抽成 writeScreeningStageStep_()，跟 /api/funnel/create-customer
+  // （建立正式客戶並轉正式，2026-12-02）共用這一步，那邊的階段歷程也是走同樣的格式寫入，差別
+  // 只在呼叫端怎麼走到這一步，寫入/核對/回滾邏輯完全一樣，不要分開維護兩份。
+  const stepResult = await writeScreeningStageStep_({ storeId, fromStage, toStage, stageAction, dropReason, historyEventId: historyRes.eventId, env });
+  return json(stepResult.body, stepResult.status);
+}
+
+// 2026-11-02 使用者要求：同一個正式代號不能被兩家開發中的店拿去轉正式（階段歷程裡已經有
+// 「到階段=轉正式」且「正式代號」相同、但店代號不同的紀錄，就擋下，避免同一個代號記錯店）。
+// 抽成共用函式：handleFunnelResult 的 confirmed 分支、/api/funnel/create-customer 建立客戶
+// 後要轉正式前都要做這個檢查（後者理論上不會撞到重複，因為代號剛建立，但仍照同一套邏輯跑，
+// 不另開特例）。
+// reason 欄位（2026-12-02 補）：'not_found'（代號查不到，可能只是 gviz 短暫還沒反映剛建立的
+// 新客戶，值得重試）或 'already_used'（確定性的衝突，重試沒有意義）——給
+// /api/funnel/create-customer 的重試邏輯判斷用，handleFunnelResult 的 confirmed 分支不理會
+// 這個欄位，行為不變。
+async function checkConfirmedCustomerId_(storeId, customerId, env, ctx) {
+  const pharmaciesRes = await handleGetPharmacies(null, env, ctx).then(r => r.json());
+  const exists = (pharmaciesRes.pharmacies || []).some(p => p.id === customerId);
+  if (!exists) return { error: `新客戶資料表找不到代號：${customerId}，請確認有沒有打錯字`, reason: 'not_found' };
+  const historyRowsForDupCheck = env.SHEET_PLANNER ? await fetchGvizRows(env.SHEET_PLANNER, '階段歷程', env, ctx) : [];
+  const dup = historyRowsForDupCheck.find(h =>
+    h.get('到階段') === '轉正式' && h.get('正式代號') === customerId && h.get('店代號') !== storeId);
+  if (dup) {
+    return { error: `代號 ${customerId} 已經被另一家開發中的店（${dup.get('店代號')} ${dup.get('店名')}）用在轉正式紀錄裡，請確認是不是打錯代號`, reason: 'already_used' };
+  }
+  return { error: null, reason: null };
+}
+
+// 第二步：寫篩選分頁階段，失敗時核對真正狀態再決定要不要回滾（見 verifyScreeningStage_ 註解）。
+// 抽成共用函式，見上面呼叫處的說明。
+async function writeScreeningStageStep_({ storeId, fromStage, toStage, stageAction, dropReason, historyEventId, env }) {
   const screeningWrite = await callScreeningStageAction_(storeId, stageAction, dropReason, env);
   if (screeningWrite.ok) {
-    return json({ success: true, stageUpdated: true, historyWritten: true, stage: screeningWrite.stage });
+    return { status: 200, body: { success: true, stageUpdated: true, historyWritten: true, stage: screeningWrite.stage } };
   }
 
   // 第二步「看起來」失敗——核對真正的狀態再決定要不要回滾（見 verifyScreeningStage_ 註解）
   const verify = await verifyScreeningStage_(storeId, env);
   if (verify.verified && verify.stage === toStage) {
-    return json({
-      success: true, stageUpdated: true, historyWritten: true, stage: verify.stage,
-      warning: '篩選分頁的寫入回應異常，但核對後確認階段已經正確更新，階段歷程保留。',
-    });
+    return {
+      status: 200,
+      body: {
+        success: true, stageUpdated: true, historyWritten: true, stage: verify.stage,
+        warning: '篩選分頁的寫入回應異常，但核對後確認階段已經正確更新，階段歷程保留。',
+      },
+    };
   }
   if (verify.verified && verify.stage === fromStage) {
-    await rollbackStageHistory_(historyRes.eventId, env);
-    return json({
-      success: false, stageUpdated: false, historyWritten: false,
-      error: '篩選分頁更新失敗：' + screeningWrite.error,
-      detail: '已核對確認階段沒有被改動，剛寫入的階段歷程已回滾刪除，可以重新操作一次。',
-    }, 502);
+    await rollbackStageHistory_(historyEventId, env);
+    return {
+      status: 502,
+      body: {
+        success: false, stageUpdated: false, historyWritten: false,
+        error: '篩選分頁更新失敗：' + screeningWrite.error,
+        detail: '已核對確認階段沒有被改動，剛寫入的階段歷程已回滾刪除，可以重新操作一次。',
+      },
+    };
   }
   // 讀不到這家店，或讀到的階段既不是原本的也不是目標的——狀態不明，不刪歷程，交給人工確認
-  return json({
-    success: false, stageUpdated: null, historyWritten: true,
-    error: '篩選分頁寫入後核對失敗，狀態不明，請手動檢查「藥局每日異動追蹤」篩選分頁這家店（' + storeId +
-      '）目前的階段，並比對「階段歷程」分頁剛寫入的這筆事件（eventId=' + (historyRes.eventId || '未知') + '）是否需要人工修正。',
-  }, 502);
+  return {
+    status: 502,
+    body: {
+      success: false, stageUpdated: null, historyWritten: true,
+      error: '篩選分頁寫入後核對失敗，狀態不明，請手動檢查「藥局每日異動追蹤」篩選分頁這家店（' + storeId +
+        '）目前的階段，並比對「階段歷程」分頁剛寫入的這筆事件（eventId=' + (historyEventId || '未知') + '）是否需要人工修正。',
+    },
+  };
+}
+
+// POST /api/funnel/create-customer：漏斗頁「建立正式客戶並轉正式」（分支
+// feature/funnel-create-customer，2026-12-02）。目的是少一個步驟：原本要先在 AppSheet 建客戶
+// 拿代號，再回漏斗頁填代號走「確認已建檔」；這支一次做完「建立正式客戶」＋「轉正式」兩件事。
+// body: { storeId, requestId, name, addr, tel, keyManTitle, keyManName, owner, lat, lng,
+// overrideDuplicate? }。
+//
+// 流程、重複檢查、冪等、快取時序的完整判斷都在 runFunnelCreateCustomer_()（純邏輯，依賴注入，
+// 見 funnel-create-customer-logic.js），這支只負責組出真正的 fetch/KV 實作餵給它，跟
+// handleFunnelUndo／runFunnelUndo_ 的分工方式一樣。
+async function handleFunnelCreateCustomer(request, env, ctx) {
+  let body;
+  try { body = await request.json(); } catch { return json({ error: '請求格式錯誤' }, 400); }
+  if (!env.SCREENING_API_TOKEN) return json({ error: '缺少 SCREENING_API_TOKEN（wrangler secret 未設定）' }, 500);
+  if (!env.GAS_VISIT_URL) return json({ error: '缺少 GAS_VISIT_URL（wrangler secret 未設定）' }, 500);
+
+  const { storeId, requestId, name, addr, tel, keyManTitle, keyManName, owner, lat, lng, overrideDuplicate } = body;
+
+  const result = await runFunnelCreateCustomer_({
+    storeId, requestId, name, addr, tel, keyManTitle, keyManName, owner, lat, lng, overrideDuplicate,
+    fetchScreeningRow: async () => {
+      const screeningRes = await fetch(`${env.SCREENING_API_URL}?token=${encodeURIComponent(env.SCREENING_API_TOKEN)}`).then(r => r.json());
+      return (screeningRes.rows || []).find(r => r.id === storeId) || null;
+    },
+    fetchFreshPharmacies: async () => {
+      // 跳過 SWR 快取直接即時抓一次（跟 funnel.html「確認已建檔」候選比對重新整理清單同一招，
+      // 見 handleGetPharmacies 的 fresh=1 說明），確保重複檢查看的是最新的新客戶資料表。
+      const res = await handleGetPharmacies({ url: 'https://internal/pharmacies?fresh=1' }, env, ctx).then(r => r.json());
+      return res.pharmacies || [];
+    },
+    callCreateCustomer: async ({ requestId: rid, name: n, addr: a, tel: t, keyManTitle: kt, keyManName: kn, owner: o, lat: la, lng: ln }) => {
+      return fetch(env.GAS_VISIT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          // source: '漏斗頁建立'（2026-12-02 使用者要求獨立來源字串）——GAS 端 handleNewPharmacyOnce_
+          // 只在收到非空字串時才用它覆蓋原本的「App現場建檔」判斷，pharmacy-visit-app 沒帶這個
+          // 欄位，行為不受影響。
+          action: 'newPharmacy', requestId: rid, name: n, addr: a, tel: t || '',
+          keyManTitle: kt || '', keyManName: kn || '', owner: o || '我', lat: la || '', lng: ln || '',
+          source: '漏斗頁建立',
+        }),
+        redirect: 'follow',
+      }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));
+    },
+    invalidatePharmacyCache: () => invalidateGvizCache_(env, env.SHEET_PHARMACY, '新客戶資料表_AppSheet'),
+    checkCustomerIdUsable: async (customerId) => {
+      const dupCheck = await checkConfirmedCustomerId_(storeId, customerId, env, ctx);
+      // retryable：只有「找不到代號」值得重試（gviz 短暫讀取延遲），「已被其他店使用」是
+      // 確定性衝突，不重試——見 funnel-create-customer-logic.js 的重試迴圈。
+      return dupCheck.error ? { ok: false, error: dupCheck.error, retryable: dupCheck.reason === 'not_found' } : { ok: true };
+    },
+    callAddStageHistory: async ({ storeId: sid, storeName, fromStage, toStage, customerId, requestId: rid }) => {
+      return fetch(env.GAS_VISIT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'addStageHistory', storeId: sid, storeName, fromStage, toStage,
+          source: 'A10', customerId, requestId: rid, token: env.PLANNER_API_TOKEN,
+        }),
+        redirect: 'follow',
+      }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));
+    },
+    invalidateHistoryCache: () => invalidateGvizCache_(env, env.SHEET_PLANNER, '階段歷程'),
+    writeScreeningStage: ({ storeId: sid, fromStage, toStage, historyEventId }) =>
+      writeScreeningStageStep_({ storeId: sid, fromStage, toStage, stageAction: 'confirm', dropReason: null, historyEventId, env }),
+    sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
+  });
+
+  return json(result.body, result.status);
 }
 
 // 呼叫 new-pharmacy-screening 的 doPost 做「撤銷」（stageAction:'revert'）：targetStage 是要改回

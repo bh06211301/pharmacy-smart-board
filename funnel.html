@@ -483,6 +483,7 @@ function openResultModal(card) {
           <button class="action-choice ${selectedAction === 'keep' ? 'selected' : ''}" data-choice="keep">維持</button>
           ${card.canDrop ? `<button class="action-choice ${selectedAction === 'drop' ? 'selected' : ''}" data-choice="drop">放棄</button>` : ''}
           ${card.canConfirm ? `<button class="action-choice ${selectedAction === 'confirmed' ? 'selected' : ''}" data-choice="confirmed">確認已建檔（轉正式）</button>` : ''}
+          ${card.canConfirm ? `<button type="button" class="action-choice" id="result-create-customer">建立正式客戶並轉正式</button>` : ''}
         </div>
         <div style="margin-top:var(--sr-space-5)">${fieldHtml()}</div>
         <div class="sr-modal-actions">
@@ -501,6 +502,7 @@ function openResultModal(card) {
     });
     document.getElementById('result-cancel').addEventListener('click', closeModal);
     document.getElementById('result-overlay').addEventListener('click', (e) => { if (e.target.id === 'result-overlay') closeModal(); });
+    document.getElementById('result-create-customer')?.addEventListener('click', () => { closeModal(); openCreateCustomerModal(card); });
     const nextBtn = document.getElementById('result-next');
     if (nextBtn) nextBtn.addEventListener('click', () => onNext());
     if (selectedAction === 'confirmed') {
@@ -567,6 +569,132 @@ function openConfirmModal({ card, action, dropReason, customerId, toStage, onBac
       }
     });
   });
+}
+
+// ---------- 建立正式客戶並轉正式（2026-12-02）：少一個步驟，不用先在 AppSheet 建客戶拿代號
+// 再回來填。requestId 在使用者按下送出時才產生，之後重試（包含 409 之後選「仍然建立新客戶」）
+// 都沿用同一個，讓後端的冪等保護有效；只有關掉 modal 重新打開才會換一個新的。 ----------
+function openCreateCustomerModal(card) {
+  const root = document.getElementById('modal-root');
+  const form = {
+    name: card.name || '', addr: card.address || '', tel: '', keyManTitle: '', keyManName: '', owner: '我',
+  };
+  let requestId = null; // 按下送出才產生，見上方說明
+  let duplicateCandidates = null; // 409 時存候選清單，null 代表目前不在「相似客戶確認」畫面
+
+  function renderForm(errorMsg) {
+    root.innerHTML = `<div class="sr-modal-overlay" id="create-cust-overlay">
+      <div class="sr-modal">
+        <div class="sr-modal-title">建立正式客戶並轉正式：${escapeHtml(card.name)}</div>
+        <div class="sr-modal-field"><label>店名</label><input type="text" id="cc-name" value="${escapeHtml(form.name)}"></div>
+        <div class="sr-modal-field"><label>地址</label><input type="text" id="cc-addr" value="${escapeHtml(form.addr)}"></div>
+        <div class="sr-modal-field"><label>電話</label><input type="text" id="cc-tel" value="${escapeHtml(form.tel)}"></div>
+        <div class="sr-modal-field"><label>職稱</label><input type="text" id="cc-keyman-title" value="${escapeHtml(form.keyManTitle)}" placeholder="例如：藥師"></div>
+        <div class="sr-modal-field"><label>姓名</label><input type="text" id="cc-keyman-name" value="${escapeHtml(form.keyManName)}"></div>
+        <div class="sr-modal-field"><label>負責人</label>
+          <select id="cc-owner">
+            <option value="我" ${form.owner === '我' ? 'selected' : ''}>我</option>
+            <option value="老爸" ${form.owner === '老爸' ? 'selected' : ''}>老爸</option>
+          </select>
+        </div>
+        <div class="sr-modal-actions">
+          <button class="sr-btn ghost" id="cc-cancel">取消</button>
+          <button class="sr-btn primary" id="cc-next">下一步</button>
+        </div>
+        <div class="confirm-error" id="cc-error" ${errorMsg ? '' : 'hidden'}>${escapeHtml(errorMsg || '')}</div>
+      </div>
+    </div>`;
+    document.getElementById('cc-cancel').addEventListener('click', closeModal);
+    document.getElementById('create-cust-overlay').addEventListener('click', (e) => { if (e.target.id === 'create-cust-overlay') closeModal(); });
+    document.getElementById('cc-next').addEventListener('click', () => {
+      form.name = document.getElementById('cc-name').value.trim();
+      form.addr = document.getElementById('cc-addr').value.trim();
+      form.tel = document.getElementById('cc-tel').value.trim();
+      form.keyManTitle = document.getElementById('cc-keyman-title').value.trim();
+      form.keyManName = document.getElementById('cc-keyman-name').value.trim();
+      form.owner = document.getElementById('cc-owner').value;
+      const errEl = document.getElementById('cc-error');
+      if (!form.name) { errEl.textContent = '請輸入店名'; errEl.hidden = false; return; }
+      if (!form.addr) { errEl.textContent = '請輸入地址'; errEl.hidden = false; return; }
+      renderConfirm();
+    });
+  }
+
+  function renderConfirm(errorMsg) {
+    const text = `將在客戶資料表建立新客戶：${card.name}／${form.addr}／${form.owner}，並把這家店轉為正式客戶。此動作會新增一筆正式客戶資料，要繼續嗎？`;
+    root.innerHTML = `<div class="sr-modal-overlay" id="cc-confirm-overlay">
+      <div class="sr-modal">
+        <div class="sr-modal-title">確認送出</div>
+        <div class="confirm-text">${escapeHtml(text)}</div>
+        <div class="sr-modal-actions">
+          <button class="sr-btn ghost" id="cc-confirm-back">返回修改</button>
+          <button class="sr-btn primary" id="cc-confirm-submit">確認送出</button>
+        </div>
+        <div class="confirm-error" id="cc-confirm-error" ${errorMsg ? '' : 'hidden'}>${escapeHtml(errorMsg || '')}</div>
+      </div>
+    </div>`;
+    document.getElementById('cc-confirm-back').addEventListener('click', () => renderForm());
+    document.getElementById('cc-confirm-submit').addEventListener('click', (e) => submit(e.target, false));
+  }
+
+  function renderDuplicates(errorMsg) {
+    root.innerHTML = `<div class="sr-modal-overlay" id="cc-dup-overlay">
+      <div class="sr-modal">
+        <div class="sr-modal-title">找到可能相似的既有客戶</div>
+        <div class="card-meta">「${escapeHtml(form.name)}」可能已經是下面某一家正式客戶，請確認是不是同一家店：</div>
+        <div class="action-choices" style="flex-direction:column;margin-top:var(--sr-space-3)">
+          ${duplicateCandidates.map(p => `
+            <button type="button" class="action-choice" data-use-existing="${escapeHtml(p.id)}" style="text-align:left">
+              ${escapeHtml(p.id)}　${escapeHtml(p.name)}<div class="card-meta">${escapeHtml(p.address || '—')}</div>
+              <div class="card-meta" style="margin-top:var(--sr-space-1)">就是這家，用它轉正式</div>
+            </button>`).join('')}
+        </div>
+        <div class="sr-modal-actions">
+          <button class="sr-btn ghost" id="cc-dup-back">返回修改</button>
+          <button class="sr-btn primary" id="cc-dup-override">不是，仍然建立新客戶</button>
+        </div>
+        <div class="confirm-error" id="cc-dup-error" ${errorMsg ? '' : 'hidden'}>${escapeHtml(errorMsg || '')}</div>
+      </div>
+    </div>`;
+    document.getElementById('cc-dup-back').addEventListener('click', () => renderForm());
+    root.querySelectorAll('[data-use-existing]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        // 「就是這家」：改走既有的「確認已建檔」流程，不建立新客戶。
+        closeModal();
+        openConfirmModal({ card, action: 'confirmed', dropReason: '', customerId: btn.dataset.useExisting, toStage: '轉正式', onBack: () => openResultModal(card) });
+      });
+    });
+    document.getElementById('cc-dup-override').addEventListener('click', (e) => submit(e.target, true));
+  }
+
+  async function submit(btn, overrideDuplicate) {
+    if (!requestId) requestId = genRequestId(); // 第一次送出才產生，重試（含override）沿用同一個
+    await withBusy(btn, '送出中…', async () => {
+      try {
+        const resp = await post('/api/funnel/create-customer', {
+          storeId: card.id, requestId, name: form.name, addr: form.addr, tel: form.tel,
+          keyManTitle: form.keyManTitle, keyManName: form.keyManName, owner: form.owner,
+          overrideDuplicate: overrideDuplicate || undefined,
+        });
+        toast(`已建立客戶 ${resp.customerId} 並轉為正式客戶`);
+        closeModal();
+        await loadOverview();
+      } catch (err) {
+        const data = err.data || {};
+        if (data.candidates && data.candidates.length && !overrideDuplicate) {
+          duplicateCandidates = data.candidates;
+          renderDuplicates();
+          return;
+        }
+        // 2026-12-02 使用者要求：失敗時不清空表單內容，顯示明確錯誤（若已經建立客戶，錯誤訊息
+        // 本身就會包含代號跟「改用確認已建檔」的指示，見 worker.js runFunnelCreateCustomer_）。
+        if (overrideDuplicate) renderDuplicates(err.message);
+        else renderConfirm(err.message);
+      }
+    });
+  }
+
+  renderForm();
 }
 
 function closeModal() {
