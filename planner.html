@@ -113,6 +113,7 @@
   .region-card-stats { font-size: var(--sr-text-xs); color: var(--sr-ink-2); margin-top: 2px; }
   .region-card-minutes { font-size: var(--sr-text-2xs); color: var(--sr-ink-3); margin-top: 2px; }
   .region-card-followup { font-size: var(--sr-text-2xs); color: var(--sr-danger); font-weight: var(--sr-weight-bold); margin-top: 2px; }
+  .region-card-consignment { font-size: var(--sr-text-2xs); color: var(--sr-billing-soft); font-weight: var(--sr-weight-bold); margin-top: 2px; }
   .region-card-reason { font-size: var(--sr-text-2xs); color: var(--sr-ink-3); margin-top: 2px; font-style: italic; }
   .region-card-btn {
     height: var(--sr-btn-h-sm); padding: 0 var(--sr-space-5); border-radius: var(--sr-radius-md);
@@ -205,7 +206,7 @@
   }
   .anchor-remove:hover { background: var(--sr-bg-subtle); border-radius: var(--sr-radius-sm); }
 
-  /* ---------- 建議加入（寄賣/對帳，可收合） ---------- */
+  /* ---------- 今天有出貨／建議加入展開列表（可收合，共用卡片樣式） ---------- */
   .suggest-block { border-top: 1px solid var(--sr-line-soft); padding-top: var(--sr-space-6); margin-top: var(--sr-space-6); }
   .suggest-title { font-size: var(--sr-text-sm); font-weight: var(--sr-weight-bold); color: var(--sr-ink-2); margin-bottom: var(--sr-space-4); }
   .suggest-card {
@@ -213,15 +214,19 @@
     border: 1px dashed var(--sr-line-dashed); border-radius: var(--sr-radius-md);
     padding: var(--sr-space-4) var(--sr-space-5); margin-bottom: var(--sr-space-3);
   }
+  .suggest-card.mailed { opacity: 0.45; }
   .suggest-info { font-size: var(--sr-text-sm); }
   .suggest-name { font-weight: var(--sr-weight-bold); }
   .suggest-detail { font-size: var(--sr-text-xs); color: var(--sr-ink-2); }
+  .ship-today-actions { display: flex; gap: var(--sr-space-3); flex-shrink: 0; }
+  .ship-today-mailed-tag { font-size: var(--sr-text-xs); color: var(--sr-ink-3); flex-shrink: 0; }
   .btn-add-anchor {
     height: 28px; padding: 0 var(--sr-space-5); border-radius: var(--sr-radius-md);
     border: 1px solid var(--sr-ink); background: var(--sr-bg); font-size: var(--sr-text-xs);
     font-weight: var(--sr-weight-bold); cursor: pointer; flex-shrink: 0; font-family: var(--sr-font);
   }
   .btn-add-anchor:hover { background: var(--sr-bg-subtle); }
+  .btn-add-anchor:disabled { opacity: 0.5; cursor: default; }
   .suggest-more-link { font-size: var(--sr-text-sm); color: var(--sr-primary); cursor: pointer; background: none; border: none; padding: 0; font-family: var(--sr-font); }
 
   /* ---------- 手動搜尋加入 ---------- */
@@ -399,7 +404,7 @@
       <div class="step-title"><span class="step-num">①</span><span class="step-label">今天一定要去</span></div>
       <div id="mini-cal-root" class="mini-cal"></div>
       <div id="anchors-root"><div class="empty-hint">還沒有錨點，先輸入今天一定要去的店</div></div>
-      <div id="suggest-root" class="suggest-block"></div>
+      <div id="ship-today-root" class="suggest-block"></div>
       <div class="manual-add-block">
         <input type="text" id="manual-add-input" class="manual-add-input" placeholder="搜尋店名加入今天（含老爸／新竹／不拜訪的店）" autocomplete="off">
         <div id="manual-add-results" class="manual-add-results"></div>
@@ -678,13 +683,17 @@ document.body.addEventListener('click', (e) => {
   else if (action === 'toggle-group') toggleGroupExpand(t.dataset.group);
   else if (action === 'set-filter-mode') setFilterMode(t.dataset.mode);
   else if (action === 'goto-date') goToDate(t.dataset.date);
-  else if (action === 'toggle-suggest-expand') toggleSuggestExpand();
+  else if (action === 'toggle-region-consign') toggleRegionConsignExpand(t.dataset.key);
   else if (action === 'add-suggested-anchor') {
     const item = (planData?.recommended || []).find(x => x.id === id);
     if (item) {
       const cb = consignmentBadge(item);
       withBusy(t, '加入中…', () => addAnchor({ id: item.id, name: item.name, source: cb.label, item: cb.detail, deadline: null }));
     }
+  } else if (action === 'ship-today-self') {
+    withBusy(t, '加入中…', () => addAnchor({ id, name: t.dataset.name, source: '送貨', item: '今天出貨（自送）', deadline: null }));
+  } else if (action === 'ship-today-mail') {
+    markShipTodayMailed_(t, t.dataset.orderNo);
   } else if (action === 'pick-manual-add') {
     const p = (allPharmaciesCache || []).find(x => x.id === id);
     if (p) withBusy(t, '加入中…', () => pickManualAdd(p));
@@ -758,6 +767,17 @@ document.body.addEventListener('drop', (e) => {
 let planData = null;       // /api/plan 的完整回應
 let anchors = [];          // 第①欄目前的錨點清單（系統自動＋手動加入的，含寄賣/對帳「加入今天」移過來的）
 let selectedCol2Ids = new Set(); // 第②欄目前勾選、要排進路線的店家 id
+
+// 「今天有出貨」（2026-12-03）：訂單主檔今天的單，選自送（走現有「加入今天」錨點流程，不新增
+// 寫入路徑）或郵寄（重用昨日頁「可郵寄→已郵寄」既有端點 /api/red-slip-action，不是新寫入目標）。
+// 只在「正在規劃今天」時顯示（真實今天，不是 getPlanDate() 選到的別的日期）——/today-orders
+// 回的是伺服器當下的今天，不是規劃日，切到別的日期還顯示、還能點「自送」會把今天的出貨誤加進
+// 別天的今日行程。
+let shipTodayOrders = [];              // /today-orders 回的今天訂單原始清單
+let redSlipCanMailOrderNos = new Set(); // /api/red-slips canMail（還沒有送貨拜訪比對到）的訂單編號集合
+let shipTodayMailedLocally = new Set(); // 這次畫面上已經按過「郵寄」成功的訂單編號（純前端灰階顯示，不必重抓）
+// 區卡片內「該對帳／寄單」展開狀態，key 用區 key（含 'other'），跟 groupExpanded 分開存，互不影響。
+const consignExpandState = {};
 // 2026-11-19 重做（修#3/#4 的共同根因）：「選這區」以前會把候選店直接寫進 selectedCol2Ids
 // （使用者確認清單），只用 regionAutoCheckedIds 這個內部旗標區分「系統勾的」跟「使用者勾的」，
 // 但畫面上兩者的 checkbox 長得一樣，使用者分不出來；切到別區時系統又會把還留著這個旗標的 id
@@ -972,27 +992,95 @@ function regionFollowupText_(g) {
   const more = stores.length > 3 ? `（另 ${stores.length - 3} 家）` : '';
   return `待追蹤 ${g.followupStoreCount} 家：${shown}${more}`;
 }
+// 「建議加入（寄賣待整理／該對帳）」2026-12-03 併進區卡片（原本是①欄獨立區塊，見
+// computeConsignmentCandidates_ 下方註解）。沿用 planDay（規劃那一天，不是系統當下日期）
+// 1~10 號才顯示的既有規則，只是判斷點從「要不要畫出整個區塊」改成「要不要算這份清單」。
+// 抽成純函式（只吃日期字串）方便單元測試月底/月初邊界，不用真的操作 DOM／planData。
+function consignmentVisibleForPlanDate_(planDateStr) {
+  const day = parseInt(String(planDateStr).split('-')[2], 10);
+  return day <= 10;
+}
+// 純函式：候選清單依 item.region 分桶（跟 worker.js buildTodayRegions_ 的 item.region
+// 欄位同一套 key，查不到 region 或 region 本身就是 'other' 都歸進 'other'）。
+function groupCandidatesByRegion_(candidates) {
+  const map = {};
+  candidates.forEach(c => {
+    const key = c.item.region || 'other';
+    (map[key] = map[key] || []).push(c);
+  });
+  return map;
+}
+function computeConsignmentCandidates_() {
+  if (!planData) return [];
+  if (!consignmentVisibleForPlanDate_(getPlanDate())) return [];
+  const excludeIds = anchorIds();
+  return (planData.recommended || [])
+    .filter(item => !excludeIds.has(item.id))
+    .map(item => ({ item, cb: consignmentBadge(item) }))
+    .filter(x => x.cb.triggered)
+    .sort((a, b) => (b.cb.sortValue - a.cb.sortValue) || ((b.cb.staleTotal || 0) - (a.cb.staleTotal || 0)));
+}
+// 卡片內「該對帳／寄單」那一行：收合只顯示前3家店名＋總家數，展開才列出完整卡片（沿用舊版
+// 「建議加入」卡片同一套 suggest-card 樣式與 add-suggested-anchor 動作，沒有另外發明新的寫入路徑）。
+function regionConsignmentHtml_(key, items) {
+  if (!items.length) return '';
+  const expanded = !!consignExpandState[key];
+  const names = items.slice(0, 3).map(({ item }) => escapeHtml(item.name)).join('、');
+  const more = items.length > 3 ? `（另 ${items.length - 3} 家）` : '';
+  const toggleBtn = items.length > 3
+    ? `<button class="suggest-more-link" data-action="toggle-region-consign" data-key="${escapeHtml(key)}">${expanded ? '收起' : '看全部 ' + items.length + ' 家'}</button>`
+    : '';
+  const line = `<div class="region-card-consignment">該對帳／寄單 ${items.length} 家：${names}${more} ${toggleBtn}</div>`;
+  const expandedHtml = expanded ? items.map(({ item, cb }) => `
+    <div class="suggest-card">
+      <div class="suggest-info">
+        <div class="suggest-name">${escapeHtml(item.name)}</div>
+        <div class="suggest-detail">${escapeHtml(cb.detail)}</div>
+      </div>
+      <button class="btn-add-anchor" data-action="add-suggested-anchor" data-id="${escapeHtml(item.id)}">加入今天</button>
+    </div>`).join('') : '';
+  return line + expandedHtml;
+}
+function regionCardHtml_(g, index, consignItems) {
+  const isEmpty = !g.newStoreCount && !g.customerDueCount && !g.deliveryCount && !consignItems.length;
+  const isSelected = selectedRegionKey === g.key;
+  const minutesText = g.estimateMinutes === null ? '' : `車程約 ${g.estimateMinutes} 分鐘（直線距離估算，僅供參考）`;
+  const followupText = regionFollowupText_(g);
+  return `<div class="region-card ${isEmpty ? 'empty' : ''} ${isSelected ? 'selected' : ''}">
+    <div class="region-card-main">
+      <div class="region-card-label">${escapeHtml(g.label)}</div>
+      <div class="region-card-stats">新店 ${g.newStoreCount} 家${g.maxRatio ? '（最高倍數 ' + g.maxRatio + '）' : ''}　送貨 ${g.deliveryCount} 家　客戶該去 ${g.customerDueCount} 家</div>
+      <div class="region-card-minutes">${escapeHtml(minutesText)}</div>
+      ${followupText ? `<div class="region-card-followup">${followupText}</div>` : ''}
+      ${regionConsignmentHtml_(g.key, consignItems)}
+      <div class="region-card-reason">${escapeHtml(regionSortReasonText_(g, index))}</div>
+    </div>
+    <button class="region-card-btn ${isSelected ? 'selected' : ''}" data-action="pick-region" data-key="${escapeHtml(g.key)}">${isSelected ? '已選 ✓' : '選這區'}</button>
+  </div>`;
+}
 function renderRegionOverview() {
   const root = document.getElementById('region-overview-root');
   if (!planData) { root.innerHTML = '<div class="empty-hint">載入中…</div>'; return; }
   const groups = planData.todayRegions || [];
   if (!groups.length) { root.innerHTML = '<div class="empty-hint">沒有資料</div>'; return; }
-  root.innerHTML = groups.map((g, index) => {
-    const isEmpty = !g.newStoreCount && !g.customerDueCount && !g.deliveryCount;
-    const isSelected = selectedRegionKey === g.key;
-    const minutesText = g.estimateMinutes === null ? '' : `車程約 ${g.estimateMinutes} 分鐘（直線距離估算，僅供參考）`;
-    const followupText = regionFollowupText_(g);
-    return `<div class="region-card ${isEmpty ? 'empty' : ''} ${isSelected ? 'selected' : ''}">
-      <div class="region-card-main">
-        <div class="region-card-label">${escapeHtml(g.label)}</div>
-        <div class="region-card-stats">新店 ${g.newStoreCount} 家${g.maxRatio ? '（最高倍數 ' + g.maxRatio + '）' : ''}　送貨 ${g.deliveryCount} 家　客戶該去 ${g.customerDueCount} 家</div>
-        <div class="region-card-minutes">${escapeHtml(minutesText)}</div>
-        ${followupText ? `<div class="region-card-followup">${followupText}</div>` : ''}
-        <div class="region-card-reason">${escapeHtml(regionSortReasonText_(g, index))}</div>
-      </div>
-      <button class="region-card-btn ${isSelected ? 'selected' : ''}" data-action="pick-region" data-key="${escapeHtml(g.key)}">${isSelected ? '已選 ✓' : '選這區'}</button>
-    </div>`;
-  }).join('');
+
+  const consignByRegion = groupCandidatesByRegion_(computeConsignmentCandidates_());
+
+  const cardsHtml = groups.map((g, index) => regionCardHtml_(g, index, consignByRegion[g.key] || [])).join('');
+
+  // 後端 todayRegions 只在「其他」區有新店/客戶該去/送貨才會把它列進來（見 worker.js
+  // buildTodayRegions_）。這裡只有對帳/寄單候選、沒踩到後端門檻時，前端補一張最小的「其他」卡，
+  // 不然這些沒歸區的店會整個消失不見（規格要求「沒歸到任何區的店：放在其他小區」）。
+  const otherExtra = !groups.some(g => g.key === 'other') ? (consignByRegion.other || []) : [];
+  const extraHtml = otherExtra.length
+    ? regionCardHtml_({ key: 'other', label: '其他', newStoreCount: 0, maxRatio: 0, customerDueCount: 0, deliveryCount: 0, estimateMinutes: null, followupStores: [], followupStoreCount: 0 }, groups.length, otherExtra)
+    : '';
+
+  root.innerHTML = cardsHtml + extraHtml;
+}
+function toggleRegionConsignExpand(key) {
+  consignExpandState[key] = !consignExpandState[key];
+  renderRegionOverview();
 }
 
 // 選這區／取消選這區：只換「建議」清單（regionSuggestedIds，純顯示），完全不動 selectedCol2Ids/
@@ -1167,7 +1255,8 @@ async function removeAnchor(id) {
   anchors.splice(i, 1);
   renderAnchors();
   renderRecommend();
-  renderSuggest();
+  renderShipToday();
+  renderRegionOverview();
   if (viewMode === 'map') renderMap();
   // 2026-11-06：今日清單階段二之後，①的異動是透過 syncTodayList_() → renderTodayList_() →
   // scheduleTodayPlanSave_() 存進「今日行程」表，不再呼叫 savePlanState()（那支現在存的是
@@ -1182,50 +1271,94 @@ async function addAnchor(a) {
   anchors.push(a);
   renderAnchors();
   renderRecommend();
-  renderSuggest();
+  renderShipToday();
+  renderRegionOverview();
   if (viewMode === 'map') renderMap();
   await syncTodayList_();
   await flushTodayPlanSave_(); // 修#1：離散動作立即存檔，不等 2 秒 debounce
   toast('已加入今天');
 }
 
-// 寄賣待整理／該對帳：不自動進錨點，這裡只收合顯示建議，按「加入今天」才真的移入第①欄（見批准的計畫）。
-function renderSuggest() {
-  const root = document.getElementById('suggest-root');
-  if (!planData) { root.innerHTML = ''; return; }
-  // 使用者 2026-11-16 要求：寄賣待整理／該對帳只在每月 1-10 號顯示，11 號起這批多半還沒請款回來，
-  // 顯示了也沒用，徒增雜訊。判斷用「規劃那一天」（getPlanDate()，沒帶 ?date= 就是今天），不是系統當下日期。
-  const planDay = parseInt(getPlanDate().split('-')[2], 10);
-  if (planDay > 10) { root.innerHTML = ''; return; }
-  const excludeIds = anchorIds();
-  const candidates = (planData.recommended || [])
-    .filter(item => !excludeIds.has(item.id))
-    .map(item => ({ item, cb: consignmentBadge(item) }))
-    .filter(x => x.cb.triggered)
-    .sort((a, b) => (b.cb.sortValue - a.cb.sortValue) || ((b.cb.staleTotal || 0) - (a.cb.staleTotal || 0)));
-
-  if (!candidates.length) { root.innerHTML = ''; return; }
-
-  const expanded = root.dataset.expanded === '1';
-  const shown = expanded ? candidates : candidates.slice(0, 3);
-
-  root.innerHTML = `<div class="suggest-title">建議加入（寄賣待整理／該對帳，共 ${candidates.length} 家）</div>` +
-    shown.map(({ item, cb }) => `
-      <div class="suggest-card">
-        <div class="suggest-info">
-          <div class="suggest-name">${escapeHtml(item.name)}</div>
-          <div class="suggest-detail">${escapeHtml(cb.detail)}</div>
-        </div>
-        <button class="btn-add-anchor" data-action="add-suggested-anchor" data-id="${escapeHtml(item.id)}">加入今天</button>
-      </div>`).join('') +
-    (candidates.length > 3
-      ? `<button class="suggest-more-link" data-action="toggle-suggest-expand">${expanded ? '收起' : '看全部 ' + candidates.length + ' 家'}</button>`
-      : '');
+// 「今天有出貨」（2026-12-03）：訂單主檔今天的單，排除老爸負責的店（老爸的送貨/收款不是這裡
+// 要決定的事，且 /api/red-slip-action 本身對老爸的店也會 403，列出來按了也只會失敗）、排除已經
+// 在今天行程裡的店（不管是本來就自動帶進①的送貨錨點，還是②欄/選區勾進今日清單的）。只列
+// /api/red-slips 的 canMail（還沒比對到送貨拜訪，意思是「還沒決定自送或郵寄」）那批——toDrawer
+// 代表已經有送貨拜訪比對到、等於已經自送過一次，不需要再問。
+async function loadShipToday_() {
+  try {
+    const [orders, redSlips] = await Promise.all([get('/today-orders'), get('/api/red-slips')]);
+    shipTodayOrders = orders.orders || [];
+    redSlipCanMailOrderNos = new Set((redSlips.canMail || []).map(x => x.orderNo));
+  } catch (e) {
+    shipTodayOrders = [];
+    redSlipCanMailOrderNos = new Set();
+  }
 }
-function toggleSuggestExpand() {
-  const root = document.getElementById('suggest-root');
-  root.dataset.expanded = root.dataset.expanded === '1' ? '0' : '1';
-  renderSuggest();
+// 用台北時區明確換算「現在的今天」字串，不信任 new Date() 的 getFullYear/getMonth/getDate
+// ——那幾個看的是執行環境本機時區設定，裝置時區設錯就會算錯；跟 worker.js todayIsoTaipei_()
+// 同一套算法（故意複製，前後端分屬不同 runtime，這邊沒有共用模組）。nowMs 參數只給單元測試
+// 餵固定時間點用，正常呼叫不帶，預設 Date.now()。
+function todayIsoTaipei_(nowMs) {
+  const taipei = new Date((nowMs === undefined ? Date.now() : nowMs) + 8 * 3600000);
+  return `${taipei.getUTCFullYear()}-${String(taipei.getUTCMonth() + 1).padStart(2, '0')}-${String(taipei.getUTCDate()).padStart(2, '0')}`;
+}
+// 純函式：今天出貨去重／排除邏輯本體，只吃明確參數，方便單元測試（不用真的 fetch /today-orders
+// 或操作 allPharmaciesCache）。excludeStoreIds＝已經在今天行程裡的店（不管來源），canMailOrderNos＝
+// /api/red-slips 的 canMail（還沒比對到送貨拜訪，意思是「還沒決定自送或郵寄」），ownerByStoreId＝
+// 店家負責人查詢表（老爸的店排除，理由見 loadShipToday_ 上方註解）。
+function filterShipTodayOrders_(orders, canMailOrderNos, excludeStoreIds, ownerByStoreId) {
+  return orders.filter(o => {
+    if (excludeStoreIds.has(o.storeCode)) return false;
+    if (!canMailOrderNos.has(o.orderNo)) return false;
+    if ((ownerByStoreId[o.storeCode] || null) === '老爸') return false;
+    return true;
+  });
+}
+function computeShipTodayList_() {
+  if (getPlanDate() !== todayIsoTaipei_()) return []; // 只在真的規劃「今天」時顯示，不是 getPlanDate() 選到的別天
+  const excludeIds = new Set([...anchorIds(), ...todayList.map(r => r.id)]);
+  const ownerByStoreId = {};
+  (allPharmaciesCache || []).forEach(p => { ownerByStoreId[p.id] = p.owner; });
+  return filterShipTodayOrders_(shipTodayOrders, redSlipCanMailOrderNos, excludeIds, ownerByStoreId);
+}
+function renderShipToday() {
+  const root = document.getElementById('ship-today-root');
+  const list = computeShipTodayList_();
+  if (!list.length) { root.innerHTML = ''; return; }
+  root.innerHTML = `<div class="suggest-title">今天有出貨（${list.length} 家）</div>` +
+    list.map(o => {
+      const mailed = shipTodayMailedLocally.has(o.orderNo);
+      const actionsHtml = mailed
+        ? `<span class="ship-today-mailed-tag">已郵寄</span>`
+        : `<div class="ship-today-actions">
+            <button class="btn-add-anchor" data-action="ship-today-self" data-id="${escapeHtml(o.storeCode)}" data-name="${escapeHtml(o.storeName)}">自送</button>
+            <button class="btn-add-anchor" data-action="ship-today-mail" data-order-no="${escapeHtml(o.orderNo)}">郵寄</button>
+          </div>`;
+      return `<div class="suggest-card ${mailed ? 'mailed' : ''}">
+        <div class="suggest-info">
+          <div class="suggest-name">${escapeHtml(o.storeName)}</div>
+          <div class="suggest-detail">訂單 $${o.totalAmount.toLocaleString()}</div>
+        </div>
+        ${actionsHtml}
+      </div>`;
+    }).join('');
+}
+// 郵寄：重用昨日頁「可郵寄→已郵寄」既有端點（/api/red-slip-action action:'mailed'），寫
+// 貨運公司="郵局寄送"／借出日期=歸還日期=今天，跟昨日頁 yesterday.html 的 red-slip-mailed 完全
+// 同一支，不是新寫入路徑。防重複送出：按下立刻 disable 按鈕（跟 yesterday.html 同一套做法），
+// 伺服端也會因為「歸還日期已有值」擋下重複寫入（見 worker.js handleRedSlipAction）。
+async function markShipTodayMailed_(btn, orderNo) {
+  btn.disabled = true; btn.textContent = '處理中…';
+  try {
+    const resp = await post('/api/red-slip-action', { orderNo, action: 'mailed', date: todayIsoTaipei_() });
+    if (!resp.ok) throw new Error(resp.error || '失敗');
+    shipTodayMailedLocally.add(orderNo);
+    renderShipToday();
+    toast('已標記郵寄');
+  } catch (e) {
+    btn.disabled = false; btn.textContent = '郵寄';
+    alert('標記失敗：' + e.message);
+  }
 }
 
 async function loadAllPharmacies() {
@@ -1336,7 +1469,7 @@ function showDataTime_(cachedAt, reloadFn) {
 
 async function loadPlan() {
   try {
-    const [plan] = await Promise.all([get('/api/plan?date=' + getPlanDate()), loadAllPharmacies()]);
+    const [plan] = await Promise.all([get('/api/plan?date=' + getPlanDate()), loadAllPharmacies(), loadShipToday_()]);
     planData = plan;
     if (Array.isArray(plan.config?.visitPurposes) && plan.config.visitPurposes.length) {
       VISIT_PURPOSES = plan.config.visitPurposes; // 正本在 planner-config.js，API 讀得到就優先用這份
@@ -1346,13 +1479,14 @@ async function loadPlan() {
     showDataTime_(plan.cachedAt, loadPlan);
     renderMiniCal();
     renderAnchors();
-    renderSuggest();
+    renderShipToday();
     renderRegionOverview();
     // 2026-11-06 今日清單階段二：②勾選（含選區自動勾）、拜訪目的、目的備註、手動停留分鐘、
     // 拖曳後的順序、出發時間——全部從 planData.todayPlanRows／todayPlanRemovedIds（今日行程表）
     // 跟 savedDepartMin／savedOrderMode（KV）還原，不再是空的（這是這次補的已知問題：今天頁
     // 切到本週再回來，這些全部會遺失）。這支內部會呼叫 renderRecommend() 讓②勾選狀態畫出來。
     await restoreTodayPlanState_(plan);
+    renderShipToday(); // restoreTodayPlanState_ 跑完才有完整 todayList，重畫一次排除「已加入今天」的店
     if (viewMode === 'map') renderMap();
   } catch (e) {
     document.getElementById('recommend-root').innerHTML =
@@ -2194,7 +2328,7 @@ async function mergeConflictAndRetry_(serverRows, retryCount) {
       if (edit.changed.has('manualStayMin')) row.manualStayMin = edit.manualStayMin;
     });
 
-    renderAnchors(); renderRecommend(); renderSuggest();
+    renderAnchors(); renderRecommend(); renderShipToday(); renderRegionOverview();
     if (viewMode === 'map') renderMap();
     recomputeTodayListTimes_();
   } finally {
@@ -2439,7 +2573,7 @@ async function removeTodayListRow_(id) {
   if (ai >= 0) anchors.splice(ai, 1);
   selectedCol2Ids.delete(id);
   todayList = todayList.filter(r => r.id !== id);
-  renderAnchors(); renderRecommend(); renderSuggest();
+  renderAnchors(); renderRecommend(); renderShipToday(); renderRegionOverview();
   if (viewMode === 'map') renderMap();
   invalidateRouteIfStopsChanged_();
   recomputeTodayListTimes_(); // 同步執行，結尾已經呼叫過 renderTodayList_()→scheduleTodayPlanSave_()
