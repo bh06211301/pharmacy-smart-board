@@ -3162,7 +3162,8 @@ async function fetchTodayPlanRows_(env, ctx, cacheMeta) {
 }
 function todayPlanRowToObj_(r) {
   return {
-    date: r.get('日期'), seq: r.get('順序'), storeId: r.get('店家代號'), name: r.get('店名'),
+    date: r.get('日期'), seq: r.get('順序'), storeId: r.get('店家代號'),
+    name: String(r.get('店名') || '').trim(), // trim 避免「今日行程」店名欄尾端換行造成比對失敗與顯示怪異
     address: r.get('地址'),
     types: String(r.get('類型') || '').split('、').filter(Boolean),
     purposes: String(r.get('拜訪目的') || '').split('、').filter(Boolean),
@@ -4494,15 +4495,41 @@ async function handleDayDetail(request, env, ctx) {
     if (!m) return null;
     return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
   }
+  // 2026-12-03「要補記的店」誤判修正：拜訪紀錄表「店名」欄歷史上可能存代號也可能存店名文字
+  // （見上方 buildPharmacyNameResolver_ 2026-11-19 註解），handleAllVisits 內部已經會嘗試反查，
+  // 但反查失敗時（例如對不到、或店名欄帶換行/全形空白跟今日行程欄位沒對齊）pharmacyId 會留著
+  // 原始店名文字，這裡只用 storeId 比對就會把「其實已經有紀錄」的站判成 missing。改成 storeId
+  // 比不到才再用店名比對一次（兩邊都先正規化：trim＋去除換行與全形空白），降低重複依賴同一次
+  // 反查是否成功的風險。
+  function normalizeStoreNameForMatch_(s) {
+    return String(s || '').replace(/[\r\n　]+/g, '').trim();
+  }
+  const resolvePharmacyId_ = buildPharmacyNameResolver_(pharmaciesRes.pharmacies || []);
   const dayVisits = (allVisitsRes.visits || []).filter(v => dayDetailVisitDateToIso_(v.date) === date);
   const visitsByStoreId = {};
-  dayVisits.forEach(v => { if (v.pharmacyId) (visitsByStoreId[v.pharmacyId] = visitsByStoreId[v.pharmacyId] || []).push(v); });
+  const visitsByName = {};
+  dayVisits.forEach(v => {
+    if (v.pharmacyId) (visitsByStoreId[v.pharmacyId] = visitsByStoreId[v.pharmacyId] || []).push(v);
+    const normName = normalizeStoreNameForMatch_(v.pharmacyName);
+    if (normName) (visitsByName[normName] = visitsByName[normName] || []).push(v);
+  });
 
   const todayIso = formatDateIso_(new Date());
   const isFuture = date > todayIso;
 
   const stops = dayRows.map(r => {
-    const matched = r.storeId ? (visitsByStoreId[r.storeId] || []) : [];
+    let matched = r.storeId ? (visitsByStoreId[r.storeId] || []) : [];
+    if (!matched.length) {
+      const normRowName = normalizeStoreNameForMatch_(r.name);
+      if (normRowName) {
+        matched = visitsByName[normRowName] || [];
+        if (!matched.length) {
+          // 重用既有反查函式：把今日行程的店名解析回代號，再用代號去比對拜訪紀錄
+          const resolvedId = resolvePharmacyId_(normRowName);
+          if (resolvedId && resolvedId !== normRowName) matched = visitsByStoreId[resolvedId] || [];
+        }
+      }
+    }
     let resultState;
     if (isFuture) resultState = 'scheduled'; // 還沒發生
     else if (r.status === '跳過') resultState = 'skipped';
