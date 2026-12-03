@@ -91,16 +91,21 @@ export function parseExportCsv_(text) {
 
 const MONTH_ABBR_ = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-// export CSV 的日期欄觀察到兩種顯示格式：
-//   1. 'yyyy/m/d'（例如 '2026/11/6'，SHEET_ORDER_MASTER 三個日期欄最常見的格式）
-//   2. JS Date.toString() 格式（例如 'Sun Aug 16 2026 00:00:00 GMT+0800 (台北標準時間)'，
+// export CSV 的日期欄觀察到三種顯示格式：
+//   1. 'yyyy/m/d'（例如 '2026/11/6'，訂單日期欄最常見的格式）
+//   2. 'yyyy-m-d'（例如 '2026-12-03'，橫線寫法，2026-12-03 稽核發現：借出日期/歸還日期欄
+//      大量是這種格式，舊版 regex 沒覆蓋到，導致這兩欄被誤讀成 null——不是資料壞掉，是解析
+//      漏掉一種格式，這裡補上，不改動其他行為）
+//   3. JS Date.toString() 格式（例如 'Sun Aug 16 2026 00:00:00 GMT+0800 (台北標準時間)'，
 //      少數舊資料/特定輸入方式會變成這樣）
-// 兩種都用字串直接抽年月日，不經過 new Date() 轉換，避免時區換算把日期拉早/拉晚一天。
+// 三種都用字串直接抽年月日，不經過 new Date() 轉換，避免時區換算把日期拉早/拉晚一天。
 // 解析失敗回 null（呼叫端視同這格空白，不會比 gviz 更差——gviz 遇到這種情況本來就是 null）。
 export function parseExportDateCell_(raw) {
   const s = String(raw ?? '').trim();
   if (!s) return null;
   let m = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (m) return { y: parseInt(m[1], 10), m0: parseInt(m[2], 10) - 1, d: parseInt(m[3], 10) };
+  m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (m) return { y: parseInt(m[1], 10), m0: parseInt(m[2], 10) - 1, d: parseInt(m[3], 10) };
   m = s.match(/^\w{3}\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{4})/);
   if (m) {
