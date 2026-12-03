@@ -38,11 +38,18 @@ assertEqual('空輸入回空陣列', parseExportCsv_(''), []);
 // ---- parseExportDateCell_ ----
 assertEqual('yyyy/m/d格式', parseExportDateCell_('2026/11/6'), { y: 2026, m0: 10, d: 6 });
 assertEqual('yyyy/mm/dd格式（有補零）', parseExportDateCell_('2026/01/02'), { y: 2026, m0: 0, d: 2 });
+// 2026-12-03 稽核發現並補上：橫線 yyyy-m-d 格式（借出日期/歸還日期欄實測大量是這種寫法，
+// 舊版 regex 沒覆蓋，整欄被誤讀成 null——不是資料壞掉，是解析漏掉一種格式）。
+assertEqual('yyyy-m-d格式（橫線，無補零）', parseExportDateCell_('2026-12-3'), { y: 2026, m0: 11, d: 3 });
+assertEqual('yyyy-mm-dd格式（橫線，有補零）', parseExportDateCell_('2026-12-03'), { y: 2026, m0: 11, d: 3 });
+assertEqual('橫線格式跨年邊界（12/31→1/1）', parseExportDateCell_('2027-01-01'), { y: 2027, m0: 0, d: 1 });
+assertEqual('橫線格式跨月邊界（月底）', parseExportDateCell_('2026-02-28'), { y: 2026, m0: 1, d: 28 });
 assertEqual('JS Date.toString()格式', parseExportDateCell_('Sun Aug 16 2026 00:00:00 GMT+0800 (台北標準時間)'), { y: 2026, m0: 7, d: 16 });
 assertEqual('JS Date.toString()格式（12月）', parseExportDateCell_('Tue Dec 1 2026 00:00:00 GMT+0800 (台北標準時間)'), { y: 2026, m0: 11, d: 1 });
 assertEqual('空字串回null', parseExportDateCell_(''), null);
 assertEqual('無法辨識格式回null', parseExportDateCell_('not a date'), null);
 assertEqual('null輸入回null', parseExportDateCell_(null), null);
+assertEqual('斜線跟橫線混用不算合法格式（寫法必須一致）', parseExportDateCell_('2026/12-03'), null);
 
 // ---- exportCellToGvizValue_ ----
 assertEqual('number型態：純數字字串', exportCellToGvizValue_('1000', 'number'), 1000);

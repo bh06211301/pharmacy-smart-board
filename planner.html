@@ -693,7 +693,8 @@ document.body.addEventListener('click', (e) => {
   } else if (action === 'ship-today-self') {
     withBusy(t, '加入中…', () => addAnchor({ id, name: t.dataset.name, source: '送貨', item: '今天出貨（自送）', deadline: null }));
   } else if (action === 'ship-today-mail') {
-    markShipTodayMailed_(t, t.dataset.orderNo);
+    const g = computeShipTodayGroups_().main.find(x => x.storeId === id);
+    if (g) markShipTodayMailed_(t, g.orders.map(o => o.orderNo).filter(no => !shipTodayMailedLocally.has(no)), g.storeName);
   } else if (action === 'pick-manual-add') {
     const p = (allPharmaciesCache || []).find(x => x.id === id);
     if (p) withBusy(t, '加入中…', () => pickManualAdd(p));
@@ -768,13 +769,11 @@ let planData = null;       // /api/plan 的完整回應
 let anchors = [];          // 第①欄目前的錨點清單（系統自動＋手動加入的，含寄賣/對帳「加入今天」移過來的）
 let selectedCol2Ids = new Set(); // 第②欄目前勾選、要排進路線的店家 id
 
-// 「今天有出貨」（2026-12-03）：訂單主檔今天的單，選自送（走現有「加入今天」錨點流程，不新增
+// 「今天有出貨」（2026-12-03，2026-12-03 修正版）：選自送（走現有「加入今天」錨點流程，不新增
 // 寫入路徑）或郵寄（重用昨日頁「可郵寄→已郵寄」既有端點 /api/red-slip-action，不是新寫入目標）。
-// 只在「正在規劃今天」時顯示（真實今天，不是 getPlanDate() 選到的別的日期）——/today-orders
-// 回的是伺服器當下的今天，不是規劃日，切到別的日期還顯示、還能點「自送」會把今天的出貨誤加進
-// 別天的今日行程。
-let shipTodayOrders = [];              // /today-orders 回的今天訂單原始清單
-let redSlipCanMailOrderNos = new Set(); // /api/red-slips canMail（還沒有送貨拜訪比對到）的訂單編號集合
+// 只在「正在規劃今天」時顯示（真實今天，不是 getPlanDate() 選到的別的日期）——主條件是訂單主檔
+// 「借出日期＝今天」，不是規劃日，切到別的日期還顯示、還能點「自送」會把今天的出貨誤加進別天的
+// 今日行程。shipTodayCanMail 的定義見下方 loadShipToday_。
 let shipTodayMailedLocally = new Set(); // 這次畫面上已經按過「郵寄」成功的訂單編號（純前端灰階顯示，不必重抓）
 // 區卡片內「該對帳／寄單」展開狀態，key 用區 key（含 'other'），跟 groupExpanded 分開存，互不影響。
 const consignExpandState = {};
@@ -1279,19 +1278,20 @@ async function addAnchor(a) {
   toast('已加入今天');
 }
 
-// 「今天有出貨」（2026-12-03）：訂單主檔今天的單，排除老爸負責的店（老爸的送貨/收款不是這裡
-// 要決定的事，且 /api/red-slip-action 本身對老爸的店也會 403，列出來按了也只會失敗）、排除已經
-// 在今天行程裡的店（不管是本來就自動帶進①的送貨錨點，還是②欄/選區勾進今日清單的）。只列
-// /api/red-slips 的 canMail（還沒比對到送貨拜訪，意思是「還沒決定自送或郵寄」）那批——toDrawer
-// 代表已經有送貨拜訪比對到、等於已經自送過一次，不需要再問。
+// 「今天有出貨」（2026-12-03 修正版）：主條件改成訂單主檔「借出日期＝今天（台北時間）」——
+// 使用者實際流程是前一天建單、出貨當天才印帳單（AppSheet「送出列印」動作會把借出日期寫成
+// TODAY()），借出日期才是真正的「紅單出門日」，訂單日期（建單日）不代表今天要出貨。資料來源
+// 改成單一支 /api/red-slips 的 canMail（還沒比對到送貨拜訪＝還沒決定自送或郵寄；toDrawer 代表
+// 已經有送貨拜訪比對到、等於已經自送過一次，不需要再問），worker.js 這次補了 borrowDate／
+// totalAmount 兩個唯讀欄位（見 handleRedSlips）。老爸負責的店 handleRedSlips 伺服端本身就已經
+// 排除（owner==='老爸' 不會出現在 canMail/toDrawer），這裡不用再查一次 allPharmaciesCache。
+let shipTodayCanMail = [];             // /api/red-slips 的 canMail 原始清單（含 borrowDate/totalAmount）
 async function loadShipToday_() {
   try {
-    const [orders, redSlips] = await Promise.all([get('/today-orders'), get('/api/red-slips')]);
-    shipTodayOrders = orders.orders || [];
-    redSlipCanMailOrderNos = new Set((redSlips.canMail || []).map(x => x.orderNo));
+    const redSlips = await get('/api/red-slips');
+    shipTodayCanMail = redSlips.canMail || [];
   } catch (e) {
-    shipTodayOrders = [];
-    redSlipCanMailOrderNos = new Set();
+    shipTodayCanMail = [];
   }
 }
 // 用台北時區明確換算「現在的今天」字串，不信任 new Date() 的 getFullYear/getMonth/getDate
@@ -1302,63 +1302,102 @@ function todayIsoTaipei_(nowMs) {
   const taipei = new Date((nowMs === undefined ? Date.now() : nowMs) + 8 * 3600000);
   return `${taipei.getUTCFullYear()}-${String(taipei.getUTCMonth() + 1).padStart(2, '0')}-${String(taipei.getUTCDate()).padStart(2, '0')}`;
 }
-// 純函式：今天出貨去重／排除邏輯本體，只吃明確參數，方便單元測試（不用真的 fetch /today-orders
-// 或操作 allPharmaciesCache）。excludeStoreIds＝已經在今天行程裡的店（不管來源），canMailOrderNos＝
-// /api/red-slips 的 canMail（還沒比對到送貨拜訪，意思是「還沒決定自送或郵寄」），ownerByStoreId＝
-// 店家負責人查詢表（老爸的店排除，理由見 loadShipToday_ 上方註解）。
-function filterShipTodayOrders_(orders, canMailOrderNos, excludeStoreIds, ownerByStoreId) {
-  return orders.filter(o => {
-    if (excludeStoreIds.has(o.storeCode)) return false;
-    if (!canMailOrderNos.has(o.orderNo)) return false;
-    if ((ownerByStoreId[o.storeCode] || null) === '老爸') return false;
-    return true;
-  });
+// 純函式：兩個 'YYYY-MM-DD' 字串的日曆天數差（to - from）。用 UTC 正午起算，不受時區/夏令
+// 時位移干擾（反正只比較日曆天數差，不是算真實經過時間）。
+function isoDateDiffDays_(fromIso, toIso) {
+  const toMs = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d, 12); };
+  return Math.round((toMs(toIso) - toMs(fromIso)) / 86400000);
 }
-function computeShipTodayList_() {
-  if (getPlanDate() !== todayIsoTaipei_()) return []; // 只在真的規劃「今天」時顯示，不是 getPlanDate() 選到的別天
-  const excludeIds = new Set([...anchorIds(), ...todayList.map(r => r.id)]);
-  const ownerByStoreId = {};
-  (allPharmaciesCache || []).forEach(p => { ownerByStoreId[p.id] = p.owner; });
-  return filterShipTodayOrders_(shipTodayOrders, redSlipCanMailOrderNos, excludeIds, ownerByStoreId);
+// 純函式：dateIso 是否落在「今天往前算 days 個日曆日內」（含今天）。用於「尚未印帳單」備援清單
+// ——近3個日曆日內建立、借出日期還空白的單，讓使用者知道有這些但系統不確定能不能自動抓到。
+function isWithinRecentCalendarDays_(dateIso, todayIso, days) {
+  if (!dateIso) return false;
+  const diff = isoDateDiffDays_(dateIso, todayIso);
+  return diff >= 0 && diff < days;
+}
+// 純函式：今天出貨分組本體，只吃明確參數，方便單元測試。main＝借出日期剛好是今天的單，依店家
+// 代號合併成一列（同一家店今天可能印了好幾張帳單，要合併顯示張數跟金額合計，不是分開列）；
+// fallback＝借出日期還空白、但訂單日期在最近 days 個日曆日內的單（還沒印帳單，手動處理用）。
+function groupShipTodayByStore_(canMailOrders, todayIso, days) {
+  const mainOrders = canMailOrders.filter(o => o.borrowDate === todayIso);
+  const fallbackOrders = canMailOrders.filter(o => !o.borrowDate && isWithinRecentCalendarDays_(o.orderDate, todayIso, days));
+  const byStore = {};
+  mainOrders.forEach(o => {
+    const g = byStore[o.storeId] || (byStore[o.storeId] = { storeId: o.storeId, storeName: o.storeName, orders: [], totalAmount: 0 });
+    g.orders.push(o);
+    g.totalAmount += o.totalAmount || 0;
+  });
+  return { main: Object.values(byStore), fallback: fallbackOrders };
+}
+const SHIP_TODAY_FALLBACK_DAYS_ = 3;
+function computeShipTodayGroups_() {
+  if (getPlanDate() !== todayIsoTaipei_()) return { main: [], fallback: [] }; // 只在真的規劃「今天」時顯示，不是 getPlanDate() 選到的別天
+  return groupShipTodayByStore_(shipTodayCanMail, todayIsoTaipei_(), SHIP_TODAY_FALLBACK_DAYS_);
 }
 function renderShipToday() {
   const root = document.getElementById('ship-today-root');
-  const list = computeShipTodayList_();
-  if (!list.length) { root.innerHTML = ''; return; }
-  root.innerHTML = `<div class="suggest-title">今天有出貨（${list.length} 家）</div>` +
-    list.map(o => {
-      const mailed = shipTodayMailedLocally.has(o.orderNo);
-      const actionsHtml = mailed
+  const { main, fallback } = computeShipTodayGroups_();
+  if (!main.length && !fallback.length) { root.innerHTML = ''; return; }
+  const excludeIds = new Set([...anchorIds(), ...todayList.map(r => r.id)]); // 已經在今天行程裡的店（不管來源）
+
+  const mainHtml = !main.length ? '' : `<div class="suggest-title">今天有出貨（今天印帳單、尚未決定自送／郵寄，${main.length} 家）</div>` +
+    main.map(g => {
+      const pendingOrderNos = g.orders.map(o => o.orderNo).filter(no => !shipTodayMailedLocally.has(no));
+      const allMailed = !pendingOrderNos.length;
+      const alreadyInPlan = excludeIds.has(g.storeId);
+      const countText = g.orders.length > 1 ? `${g.orders.length} 張　共 $${g.totalAmount.toLocaleString()}` : `訂單 $${g.totalAmount.toLocaleString()}`;
+      const planTag = alreadyInPlan ? ` <span class="ship-today-mailed-tag">已在今天行程</span>` : '';
+      const actionsHtml = allMailed
         ? `<span class="ship-today-mailed-tag">已郵寄</span>`
         : `<div class="ship-today-actions">
-            <button class="btn-add-anchor" data-action="ship-today-self" data-id="${escapeHtml(o.storeCode)}" data-name="${escapeHtml(o.storeName)}">自送</button>
-            <button class="btn-add-anchor" data-action="ship-today-mail" data-order-no="${escapeHtml(o.orderNo)}">郵寄</button>
+            <button class="btn-add-anchor" data-action="ship-today-self" data-id="${escapeHtml(g.storeId)}" data-name="${escapeHtml(g.storeName)}" ${alreadyInPlan ? 'disabled title="已在今天行程，不用再加一次"' : ''}>自送</button>
+            <button class="btn-add-anchor" data-action="ship-today-mail" data-id="${escapeHtml(g.storeId)}">郵寄</button>
           </div>`;
-      return `<div class="suggest-card ${mailed ? 'mailed' : ''}">
+      return `<div class="suggest-card ${allMailed ? 'mailed' : ''}">
         <div class="suggest-info">
-          <div class="suggest-name">${escapeHtml(o.storeName)}</div>
-          <div class="suggest-detail">訂單 $${o.totalAmount.toLocaleString()}</div>
+          <div class="suggest-name">${escapeHtml(g.storeName)}${planTag}</div>
+          <div class="suggest-detail">${countText}</div>
         </div>
         ${actionsHtml}
       </div>`;
     }).join('');
+
+  const fallbackHtml = !fallback.length ? '' : `<div class="suggest-title">尚未印帳單（近${SHIP_TODAY_FALLBACK_DAYS_}個日曆日內建立、尚未決定，${fallback.length} 張）</div>` +
+    fallback.map(o => `
+      <div class="suggest-card">
+        <div class="suggest-info">
+          <div class="suggest-name">${escapeHtml(o.storeName)}</div>
+          <div class="suggest-detail">訂單日期 ${escapeHtml(o.orderDate)}　$${(o.totalAmount || 0).toLocaleString()}</div>
+        </div>
+      </div>`).join('');
+
+  root.innerHTML = mainHtml + fallbackHtml;
 }
 // 郵寄：重用昨日頁「可郵寄→已郵寄」既有端點（/api/red-slip-action action:'mailed'），寫
 // 貨運公司="郵局寄送"／借出日期=歸還日期=今天，跟昨日頁 yesterday.html 的 red-slip-mailed 完全
-// 同一支，不是新寫入路徑。防重複送出：按下立刻 disable 按鈕（跟 yesterday.html 同一套做法），
+// 同一支，不是新寫入路徑。同一家店今天可能有多張單，逐張呼叫（各自帶自己的 requestId，純前端
+// 標記用，伺服端目前不解讀這個欄位也不受影響）；任一張失敗不影響其他張，結尾列出哪幾張失敗。
+// 防重複送出：按下立刻 disable 按鈕，已經成功的單（shipTodayMailedLocally）重試時會跳過，
 // 伺服端也會因為「歸還日期已有值」擋下重複寫入（見 worker.js handleRedSlipAction）。
-async function markShipTodayMailed_(btn, orderNo) {
+async function markShipTodayMailed_(btn, orderNos, storeName) {
   btn.disabled = true; btn.textContent = '處理中…';
-  try {
-    const resp = await post('/api/red-slip-action', { orderNo, action: 'mailed', date: todayIsoTaipei_() });
-    if (!resp.ok) throw new Error(resp.error || '失敗');
-    shipTodayMailedLocally.add(orderNo);
-    renderShipToday();
-    toast('已標記郵寄');
-  } catch (e) {
-    btn.disabled = false; btn.textContent = '郵寄';
-    alert('標記失敗：' + e.message);
+  const failed = [];
+  for (const orderNo of orderNos) {
+    if (shipTodayMailedLocally.has(orderNo)) continue;
+    try {
+      const resp = await post('/api/red-slip-action', {
+        orderNo, action: 'mailed', date: todayIsoTaipei_(),
+        requestId: `ship-today-mail-${orderNo}-${Date.now()}`,
+      });
+      if (!resp.ok) throw new Error(resp.error || '失敗');
+      shipTodayMailedLocally.add(orderNo);
+    } catch (e) {
+      failed.push(`${orderNo}（${e.message}）`);
+    }
   }
+  renderShipToday();
+  if (failed.length) alert(`${storeName} 有訂單標記失敗：` + failed.join('、'));
+  else toast('已標記郵寄');
 }
 
 async function loadAllPharmacies() {

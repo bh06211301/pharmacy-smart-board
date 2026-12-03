@@ -4744,21 +4744,27 @@ async function handleRedSlips(request, env, ctx) {
     const storeName = String(gvizGet(row, colMap, '店名_中文') || storeId);
     const orderMidnight = localMidnightFromIso_(orderDateIso);
     const deliveryMidnight = findDeliveryVisitOnOrAfter_(deliveryVisitsByStore, storeId, orderMidnight);
+    // 2026-12-03 planner「今天有出貨」補的唯讀欄位：borrowDate／totalAmount 本來就讀得到
+    // （借出日期在上面本來就有算，總金額是訂單主檔既有欄位），只是之前沒吐給前端——這裡不碰
+    // 任何寫入邏輯，單純多回傳兩個已經讀到的值。
+    const borrowDateIso = rawDateToIso_(gvizGet(row, colMap, '借出日期'));
+    const totalAmount = parseFloat(gvizGet(row, colMap, '總金額') || 0) || 0;
     if (deliveryMidnight) {
-      const borrowDateIso = rawDateToIso_(gvizGet(row, colMap, '借出日期'));
       const referenceMidnight = borrowDateIso ? localMidnightFromIso_(borrowDateIso) : deliveryMidnight;
       const daysSince = workdaysBetween_(referenceMidnight, todayMidnight);
       toDrawer.push({
-        orderNo, storeId, storeName, orderDate: orderDateIso,
+        orderNo, storeId, storeName, orderDate: orderDateIso, totalAmount,
         deliveryVisitDate: isoOfMidnight_(deliveryMidnight),
         referenceDate: borrowDateIso || isoOfMidnight_(deliveryMidnight),
         referenceSource: borrowDateIso ? '借出日期' : '送貨拜訪日',
+        borrowDate: borrowDateIso || null,
         daysSince, overdue: daysSince > 3,
       });
     } else {
       canMail.push({
-        orderNo, storeId, storeName, orderDate: orderDateIso,
+        orderNo, storeId, storeName, orderDate: orderDateIso, totalAmount,
         deliveryVisitDate: null, referenceDate: null, referenceSource: null,
+        borrowDate: borrowDateIso || null,
         daysSince: workdaysBetween_(orderMidnight, todayMidnight), overdue: false,
       });
     }
