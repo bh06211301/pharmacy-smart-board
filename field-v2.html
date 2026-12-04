@@ -2141,8 +2141,10 @@ function fv2YearMonthToPayload_(year, month) {
 
 async function fv2ShelfExpirySubmitPayload_(payload) {
   try {
+    // keepalive：flushAll() 常在 visibilitychange/pagehide（切背景、關分頁）時觸發，沒有這個
+    // 旗標，瀏覽器可能在頁面卸載瞬間直接中斷還沒完成的 fetch，讓這 5 秒延遲送出的效期記錄遺失。
     const res = await fetch(`${WORKER}/shelf-expiry`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true,
     }).then(r => r.json());
     if (!res.ok && !res.success) throw new Error(res.error || '未知錯誤');
     return { ok: true };

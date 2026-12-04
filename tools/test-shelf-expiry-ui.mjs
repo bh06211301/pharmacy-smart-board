@@ -822,6 +822,75 @@ assertEqual('空清單進度為0/0，百分比0不拋錯', fv2ShelfExpiryProgres
   assertEqual('undo不存在的id回傳false', queue.undo('not-exist'), false);
 }
 
+// ==================== 送出：keepalive（切背景/關分頁時flushAll仍能送出） ====================
+// 複製自 field-v2.html 的 fv2ShelfExpirySubmitPayload_，用假 fetch 記錄呼叫參數，不碰真網路。
+async function fv2ShelfExpirySubmitPayload_(payload, fetchImpl) {
+  try {
+    const res = await fetchImpl(`FAKE_WORKER/shelf-expiry`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true,
+    }).then(r => r.json());
+    if (!res.ok && !res.success) throw new Error(res.error || '未知錯誤');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+{
+  const calls = [];
+  const fakeFetch = (url, init) => { calls.push({ url, init }); return Promise.resolve({ json: () => Promise.resolve({ ok: true }) }); };
+  await fv2ShelfExpirySubmitPayload_({ recordId: 'r1' }, fakeFetch);
+  assertEqual('送出請求帶 keepalive:true', calls[0].init.keepalive, true);
+  assertEqual('送出請求仍是 POST', calls[0].init.method, 'POST');
+}
+{
+  // access-key-client.js 的 fetch patch 用 {...init, headers} 組出 patchedInit：驗證 keepalive
+  // 這種跟 headers 平行的欄位會被原封不動帶過去，不會因為加了 X-Access-Key 標頭就被吃掉。
+  const buildMergedHeaders_ = (init, key) => { const h = new Headers(init.headers || {}); if (key) h.set('X-Access-Key', key); return h; };
+  const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', keepalive: true };
+  const patchedInit = { ...init, headers: buildMergedHeaders_(init, 'secret-key') };
+  assertEqual('access-key-client.js 的 fetch patch 不會丟掉 keepalive', patchedInit.keepalive, true);
+  assertEqual('同時仍附上 X-Access-Key', patchedInit.headers.get('X-Access-Key'), 'secret-key');
+}
+{
+  // 整合：enqueue 的 flushFn 改成真正呼叫 submitPayload（帶假 fetch），flushAll 送出時
+  // 單筆只打一次 fetch，復原（undo）則完全不會打到 fetch——確認 keepalive 不影響既有防重複送出邏輯。
+  const calls = [];
+  const fakeFetch = (url, init) => { calls.push(init); return Promise.resolve({ json: () => Promise.resolve({ ok: true }) }); };
+  const queue = fv2CreateDeferredQueue_(async (item) => { await fv2ShelfExpirySubmitPayload_(item.payload, fakeFetch); });
+  const fakeTimer = { setTimeout: () => 'timer1', clearTimeout: () => {} };
+  const qid = queue.enqueue({ payload: { recordId: 'r1' } }, 5000, fakeTimer);
+  queue.flushAll();
+  await Promise.resolve(); // 讓 flushFn 裡的 await 跑完
+  assertEqual('flushAll 觸發的送出只打一次 fetch', calls.length, 1);
+  assertEqual('該次送出帶 keepalive:true', calls[0].keepalive, true);
+}
+{
+  // 復原（undo）在flushAll之前取消，完全不應該碰到fetch——即使之後又flushAll，佇列已空。
+  const calls = [];
+  const fakeFetch = (url, init) => { calls.push(init); return Promise.resolve({ json: () => Promise.resolve({ ok: true }) }); };
+  const queue = fv2CreateDeferredQueue_(async (item) => { await fv2ShelfExpirySubmitPayload_(item.payload, fakeFetch); });
+  const fakeTimer = { setTimeout: () => 'timer1', clearTimeout: () => {} };
+  const qid = queue.enqueue({ payload: { recordId: 'r1' } }, 5000, fakeTimer);
+  queue.undo(qid);
+  queue.flushAll();
+  await Promise.resolve();
+  assertEqual('undo後flushAll不會再觸發送出（0次fetch）', calls.length, 0);
+}
+{
+  // 連續記兩筆（實際UI：enqueue前先flushAll上一筆）：兩筆各自只送一次，不會因為keepalive或
+  // 共用同一個fakeFetch而互相重複/合併送出。
+  const calls = [];
+  const fakeFetch = (url, init) => { calls.push(JSON.parse(init.body).recordId); return Promise.resolve({ json: () => Promise.resolve({ ok: true }) }); };
+  const queue = fv2CreateDeferredQueue_(async (item) => { await fv2ShelfExpirySubmitPayload_(item.payload, fakeFetch); });
+  const fakeTimer = { setTimeout: () => 'timer1', clearTimeout: () => {} };
+  queue.enqueue({ payload: { recordId: 'r1' } }, 5000, fakeTimer);
+  queue.flushAll();
+  queue.enqueue({ payload: { recordId: 'r2' } }, 5000, fakeTimer);
+  queue.flushAll();
+  await Promise.resolve();
+  assertEqual('連續兩筆各送一次，recordId不重複不遺漏', calls.sort(), ['r1', 'r2']);
+}
+
 // ==================== 年份快選／月份快選轉年月 ====================
 assertEqual('年份快選：今年起7年', fv2ManualYearOptions_(2026), [2026, 2027, 2028, 2029, 2030, 2031, 2032]);
 assertEqual('年月轉換：2028年5月 → 28/05', fv2YearMonthToPayload_(2028, 5), '28/05');
