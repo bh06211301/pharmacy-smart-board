@@ -62,54 +62,32 @@ export function suggestCustomerMatches_(storeName, storeAddress, pharmacies) {
 }
 // ===== 複製貼上區段結束 =====
 
-// 主流程。所有外部效果都用注入函式，方便 mock 測試；worker.js 的 handleFunnelCreateCustomer
-// 負責組出這些注入函式的真正實作（真正的 fetch/KV）。
-//
-// 參數：
-//   storeId/requestId/name/addr/tel/keyManTitle/keyManName/owner/lat/lng/overrideDuplicate — 來自 body
-//   fetchScreeningRow()            → Promise<{id,name,stage,...}|null>
-//   fetchFreshPharmacies()         → Promise<[{id,name,address}]>（必須是跳過快取的即時資料）
-//   callCreateCustomer({...})      → Promise<{success,customerId,error}>（呼叫 GAS newPharmacy）
-//   invalidatePharmacyCache()      → Promise<void>
-//   checkCustomerIdUsable(id)      → Promise<{ok:true}|{ok:false,error}>（代號存在性＋重複使用防呆）
-//   callAddStageHistory({...})     → Promise<{success,eventId,error}>
-//   invalidateHistoryCache()       → Promise<void>
-//   writeScreeningStage({...})     → Promise<{status,body:{success,stage,...}}>
-//
-// 失敗模式（第4步 callCreateCustomer 成功之後任何一步失敗）：一律回應帶 customerId 跟
-// created:true，並在 error 文字裡明確指示「改用確認已建檔，不要重新建立客戶」——不自動重試
-// 建立客戶（GAS 的 requestId 冪等只保護「同一個 requestId 不重複 appendRow」，換 requestId
-// 重試等於又建一筆）。
-export async function runFunnelCreateCustomer_({
-  storeId, requestId, name, addr, tel, keyManTitle, keyManName, owner, lat, lng, overrideDuplicate,
-  fetchScreeningRow, fetchFreshPharmacies, callCreateCustomer, invalidatePharmacyCache,
-  checkCustomerIdUsable, callAddStageHistory, invalidateHistoryCache, writeScreeningStage,
-  sleep,
+// 建客戶核心：客戶表重複比對。overrideDuplicate===true 時完全跳過，不呼叫 fetchFreshPharmacies。
+// 抽成獨立函式（2026-12-03，field-create-customer-logic.js 的 runFieldCreateCustomer_ 重用），
+// 跟 runFunnelCreateCustomer_ 原本的行為完全一樣，只是抽出來。回傳 null 表示沒有重複、可以繼續；
+// 回傳 {status,body} 表示要直接把這個結果回給前端（409）。
+export async function checkCustomerDuplicate_({ name, addr, overrideDuplicate, fetchFreshPharmacies }) {
+  if (overrideDuplicate === true) return null;
+  const pharmacies = await fetchFreshPharmacies();
+  const similar = suggestCustomerMatches_(name, addr, pharmacies);
+  if (!similar.length) return null;
+  return {
+    status: 409,
+    body: {
+      error: '找到可能相似的既有客戶，請確認是不是同一家店',
+      candidates: similar.map(p => ({ id: p.id, name: p.name, address: p.address })),
+    },
+  };
+}
+
+// 建客戶核心：呼叫 GAS newPharmacy，清快取，短重試確認代號可見（gviz 短暫讀取延遲，見上面
+// CUSTOMER_USABLE_RETRY_COUNT_ 的註解）。不含輸入驗證、不含重複比對——呼叫端自己先做完那兩步。
+// 抽成獨立函式（2026-12-03），runFunnelCreateCustomer_／runFieldCreateCustomer_ 共用這一步，
+// 行為跟原本寫在 runFunnelCreateCustomer_ 裡面時完全一樣。
+export async function createCustomerAndVerify_({
+  name, addr, tel, keyManTitle, keyManName, owner, lat, lng, requestId,
+  callCreateCustomer, invalidatePharmacyCache, checkCustomerIdUsable, sleep,
 }) {
-  const inputCheck = validateCreateCustomerInput_({ storeId, name, addr, requestId });
-  if (!inputCheck.ok) return { status: 400, body: { error: inputCheck.error } };
-
-  const row = await fetchScreeningRow();
-  if (!row) return { status: 404, body: { error: `篩選分頁找不到這家店：${storeId}` } };
-  const fromStage = row.stage;
-  if (CREATE_CUSTOMER_ALLOWED_STAGES_.indexOf(fromStage) < 0) {
-    return { status: 400, body: { error: '目前階段不允許建立正式客戶並轉正式（必須是發現～二訪後之一）' } };
-  }
-
-  if (overrideDuplicate !== true) {
-    const pharmacies = await fetchFreshPharmacies();
-    const similar = suggestCustomerMatches_(name, addr, pharmacies);
-    if (similar.length) {
-      return {
-        status: 409,
-        body: {
-          error: '找到可能相似的既有客戶，請確認是不是同一家店',
-          candidates: similar.map(p => ({ id: p.id, name: p.name, address: p.address })),
-        },
-      };
-    }
-  }
-
   const createRes = await callCreateCustomer({ requestId, name, addr, tel, keyManTitle, keyManName, owner, lat, lng });
   if (!createRes.success) {
     return { status: 502, body: { error: '建立正式客戶失敗：' + (createRes.error || '未知錯誤') } };
@@ -138,6 +116,57 @@ export async function runFunnelCreateCustomer_({
       },
     };
   }
+  return { status: 200, body: { success: true, customerId, created: true } };
+}
+
+// 主流程。所有外部效果都用注入函式，方便 mock 測試；worker.js 的 handleFunnelCreateCustomer
+// 負責組出這些注入函式的真正實作（真正的 fetch/KV）。
+//
+// 參數：
+//   storeId/requestId/name/addr/tel/keyManTitle/keyManName/owner/lat/lng/overrideDuplicate — 來自 body
+//   fetchScreeningRow()            → Promise<{id,name,stage,...}|null>
+//   fetchFreshPharmacies()         → Promise<[{id,name,address}]>（必須是跳過快取的即時資料）
+//   callCreateCustomer({...})      → Promise<{success,customerId,error}>（呼叫 GAS newPharmacy）
+//   invalidatePharmacyCache()      → Promise<void>
+//   checkCustomerIdUsable(id)      → Promise<{ok:true}|{ok:false,error}>（代號存在性＋重複使用防呆）
+//   callAddStageHistory({...})     → Promise<{success,eventId,error}>
+//   invalidateHistoryCache()       → Promise<void>
+//   writeScreeningStage({...})     → Promise<{status,body:{success,stage,...}}>
+//
+// 失敗模式（第4步 callCreateCustomer 成功之後任何一步失敗）：一律回應帶 customerId 跟
+// created:true，並在 error 文字裡明確指示「改用確認已建檔，不要重新建立客戶」——不自動重試
+// 建立客戶（GAS 的 requestId 冪等只保護「同一個 requestId 不重複 appendRow」，換 requestId
+// 重試等於又建一筆）。
+//
+// 2026-12-03：建客戶核心（客戶表重複比對、呼叫 newPharmacy、清快取、短重試）已抽成
+// checkCustomerDuplicate_／createCustomerAndVerify_，這支只保留「漏斗轉正式」專屬的部分（篩選
+// 分頁階段檢查、階段歷程、寫篩選分頁），跟 field-create-customer-logic.js 的
+// runFieldCreateCustomer_ 共用同一套核心，行為不變。
+export async function runFunnelCreateCustomer_({
+  storeId, requestId, name, addr, tel, keyManTitle, keyManName, owner, lat, lng, overrideDuplicate,
+  fetchScreeningRow, fetchFreshPharmacies, callCreateCustomer, invalidatePharmacyCache,
+  checkCustomerIdUsable, callAddStageHistory, invalidateHistoryCache, writeScreeningStage,
+  sleep,
+}) {
+  const inputCheck = validateCreateCustomerInput_({ storeId, name, addr, requestId });
+  if (!inputCheck.ok) return { status: 400, body: { error: inputCheck.error } };
+
+  const row = await fetchScreeningRow();
+  if (!row) return { status: 404, body: { error: `篩選分頁找不到這家店：${storeId}` } };
+  const fromStage = row.stage;
+  if (CREATE_CUSTOMER_ALLOWED_STAGES_.indexOf(fromStage) < 0) {
+    return { status: 400, body: { error: '目前階段不允許建立正式客戶並轉正式（必須是發現～二訪後之一）' } };
+  }
+
+  const dupCheck = await checkCustomerDuplicate_({ name, addr, overrideDuplicate, fetchFreshPharmacies });
+  if (dupCheck) return dupCheck;
+
+  const createResult = await createCustomerAndVerify_({
+    name, addr, tel, keyManTitle, keyManName, owner, lat, lng, requestId,
+    callCreateCustomer, invalidatePharmacyCache, checkCustomerIdUsable, sleep,
+  });
+  if (createResult.status !== 200) return createResult;
+  const customerId = createResult.body.customerId;
 
   const historyRes = await callAddStageHistory({ storeId, storeName: row.name, fromStage, toStage: '轉正式', customerId, requestId });
   if (!historyRes.success) {
