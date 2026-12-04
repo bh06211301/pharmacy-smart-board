@@ -27,6 +27,7 @@ const {
   toUrlString_, originOf_, isWorkerUrl_, buildMergedHeaders_,
   parseAndStripResetKeyParam_,
   shouldAutoPromptOnLoad_, shouldPromptAfterBackgroundCheck_, shouldPromptOn401_,
+  shouldAutoReloadOnLogin_,
   describeLoginFailureMessage_,
 } = AccessKeyClient;
 
@@ -301,6 +302,14 @@ assertTrue('shouldPromptAfterBackgroundCheck_: outcome=unconfigured → 不跳',
 
 // ---- shouldPromptOn401_（401 永遠跳，不受「稍後」影響——這是需求4的核心規則） ----
 assertTrue('shouldPromptOn401_: 永遠回true（不吃dismissed參數，401不受稍後影響）', shouldPromptOn401_());
+
+// ---- shouldAutoReloadOnLogin_（2026-12-04：登入成功後能不能自動整頁重新整理）----
+// 只有「頁面剛載入、還沒存金鑰」這種情況才能安全自動重新整理，因為這時使用者不可能已經在填
+// 任何表單；背景驗證金鑰過期、或任何一次請求收到401才跳出的登入框，使用者可能正在填表單
+// （外勤拜訪紀錄、新增客戶表單等），自動重新整理會把還沒送出的輸入內容整頁清空，不能這麼做。
+assertTrue('shouldAutoReloadOnLogin_: 頁面剛載入(isInitialLoad=true) → 可以自動重新整理', shouldAutoReloadOnLogin_({ isInitialLoad: true }));
+assertTrue('shouldAutoReloadOnLogin_: 背景驗證/401觸發(isInitialLoad=false) → 不能自動重新整理', !shouldAutoReloadOnLogin_({ isInitialLoad: false }));
+assertTrue('shouldAutoReloadOnLogin_: isInitialLoad未給(undefined) → 視為不能自動重新整理（安全預設）', !shouldAutoReloadOnLogin_({}));
 
 // ---- describeLoginFailureMessage_ ----
 assertEqual('describeLoginFailureMessage_: wrong', describeLoginFailureMessage_('wrong'), '金鑰不正確');
