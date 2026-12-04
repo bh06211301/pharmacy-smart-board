@@ -2953,12 +2953,17 @@ function fv2RenderConfirmCandidates_(storeName, storeAddress) {
 
 // 重新抓 /pharmacies，帶 ?fresh=1 跳過 Worker 端 SWR 快取（2026-11-11 使用者同意後補的
 // Worker 參數），直接拿到剛在 AppSheet 建好的最新客戶清單，不用等 4 分鐘快取窗口過期。
-async function fv2RefetchPharmacies_() {
+// silent=true 時失敗不自己 toast，回傳 {ok,error} 讓呼叫端自己決定怎麼呈現（2026-12-04
+// 外勤「新增正式客戶」成功後需要跟「已建立新客戶」合併成一句訊息，不能兩個 toast 互相蓋掉，
+// 見 fv2SubmitCreateCustomer_）；不帶這個參數維持原來的行為（失敗自己 toast），其他呼叫端不受影響。
+async function fv2RefetchPharmacies_(silent) {
   try {
     const data = await fetch(`${WORKER}/pharmacies?fresh=1`).then(r => r.json());
     FV2.pharmacies = data.pharmacies || [];
+    return { ok: true };
   } catch (e) {
-    fv2Toast_('重新整理清單失敗：' + e.message, true);
+    if (!silent) fv2Toast_('重新整理清單失敗：' + e.message, true);
+    return { ok: false, error: e.message };
   }
 }
 
@@ -3595,9 +3600,11 @@ function fv2CloseCreateCustomerForm_() {
   document.getElementById('record-other-create-customer-form').hidden = true;
   document.getElementById('record-other-create-customer-btn').hidden = false;
 }
-function fv2OpenCreateCustomerForm_() {
-  document.getElementById('record-other-create-customer-form').hidden = false;
-  document.getElementById('record-other-create-customer-btn').hidden = true;
+// 清空表單欄位＋lat/lng暫存＋requestId——開表單時（換一家店重新開始）跟建立成功後（2026-12-04
+// 審查修正：下一家店不能沿用上一家的requestId）都要清，抽成共用函式避免兩邊各寫一份、之後改
+// 欄位漏改一邊。失敗／409 重複時絕對不能呼叫這支——那兩種情況都要保留同一個requestId讓重試
+// 冪等，見 fv2SubmitCreateCustomer_ 的呼叫處註解。
+function fv2ResetCreateCustomerFields_() {
   document.getElementById('cc-name').value = '';
   document.getElementById('cc-addr').value = '';
   document.getElementById('cc-tel').value = '';
@@ -3613,6 +3620,11 @@ function fv2OpenCreateCustomerForm_() {
   const btn = document.getElementById('cc-submit-btn');
   btn.disabled = false;
   btn.textContent = '建立正式客戶';
+}
+function fv2OpenCreateCustomerForm_() {
+  document.getElementById('record-other-create-customer-form').hidden = false;
+  document.getElementById('record-other-create-customer-btn').hidden = true;
+  fv2ResetCreateCustomerFields_();
 }
 document.getElementById('record-other-create-customer-btn')?.addEventListener('click', fv2OpenCreateCustomerForm_);
 
@@ -3718,8 +3730,20 @@ async function fv2SubmitCreateCustomer_(overrideDuplicate) {
 
     // 建立成功：直接接續「記錄拜訪」，走 record-customer 路徑帶新代號（不要再走手動輸入原本
     // 的 record-newstore 路徑）。先帶 fresh=1 重抓一次客戶清單，確保新代號馬上查得到。
-    await fv2RefetchPharmacies_();
-    fv2Toast_(`已建立新客戶（代號 ${data.customerId}）`);
+    // 2026-12-04 審查修正：refetch 失敗不能讓「重新整理清單失敗」被「已建立新客戶」蓋掉、也
+    // 不能顯示成「建立失敗」（客戶其實已經建好了）——合併成一句警告，並塞一筆暫時資料（用剛
+    // 送出的店名/地址，不是等真正重新整理回來）讓記錄拜訪畫面馬上顯示正確店名，仍然繼續進入
+    // 記錄畫面，不中斷流程。
+    const refetchResult = await fv2RefetchPharmacies_(true);
+    let toastMsg = `已建立新客戶（代號 ${data.customerId}）`;
+    if (!refetchResult.ok) {
+      toastMsg += '，但客戶清單更新失敗，請稍後下拉重新整理';
+      FV2.pharmacies.push({ id: data.customerId, name, address: addr, owner });
+    }
+    fv2Toast_(toastMsg, !refetchResult.ok);
+    // 建立成功：清空表單＋lat/lng暫存＋requestId，下一次新增正式客戶（例如連續建立兩家店）
+    // 不能沿用這一家的requestId，否則GAS端newPharmacy的冪等保護會把第二家擋成「跟第一家同一筆」。
+    fv2ResetCreateCustomerFields_();
     fv2CloseCreateCustomerForm_();
     FV2.currentStoreId = data.customerId;
     FV2.recordVisitDate = todayStr_();

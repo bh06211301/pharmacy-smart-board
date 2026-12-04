@@ -167,6 +167,155 @@ const BASE_ARGS = { requestId: 'R001', name: '測試新店', addr: '台北市測
   check('2l：requestId 原封不動傳給 callCreateCustomer', calls.find(c => c[0] === 'callCreateCustomer')[1].requestId === 'FIXED-R');
 }
 
+// ===== 3. field-v2.html 外勤「新增正式客戶」前端狀態機鏡像（2026-12-04 審查修正）=====
+// field-v2.html 只是內嵌<script>的靜態頁面，fv2SubmitCreateCustomer_／fv2RefetchPharmacies_／
+// fv2ResetCreateCustomerFields_ 沒有對外匯出，這裡原封不動複製貼上它們的控制流程（module-level
+// 變數改用state物件、DOM讀取/fetch改用注入參數），跟test-today-skip-stop.mjs同一個慣例。改動
+// field-v2.html這幾支函式的控制流程時，這份鏡像要同步更新。只測控制流程（requestId何時清空/
+// 保留、refetch失敗訊息怎麼合併），不測DOM本身，也不送出任何真實請求。
+function makeFv2State_() {
+  return { requestId: null, lat: null, lng: null, submitting: false, pharmacies: [], toasts: [], screen: null, currentStoreId: null };
+}
+function mockGenRequestId_(seq) { return 'mock-req-' + seq; }
+
+// 鏡像 fv2RefetchPharmacies_(silent)
+async function mirrorRefetchPharmacies_(state, fetchFreshPharmacies, silent) {
+  try {
+    state.pharmacies = await fetchFreshPharmacies();
+    return { ok: true };
+  } catch (e) {
+    if (!silent) state.toasts.push({ msg: '重新整理清單失敗：' + e.message, isError: true });
+    return { ok: false, error: e.message };
+  }
+}
+// 鏡像 fv2ResetCreateCustomerFields_（只取狀態變數，DOM欄位清空不用鏡像）
+function mirrorResetCreateCustomerFields_(state) {
+  state.requestId = null;
+  state.lat = null;
+  state.lng = null;
+}
+// 鏡像 fv2SubmitCreateCustomer_ 的控制流程（省略window.confirm跟DOM讀取，用參數帶入；
+// callCreateApi 回傳 {status,body} 模擬 fetch+.json() 之後的結果）
+async function mirrorSubmitCreateCustomer_(state, { name, addr, owner, overrideDuplicate }, { callCreateApi, fetchFreshPharmacies }, requestIdSeq) {
+  if (state.submitting) return;
+  if (!state.requestId) state.requestId = mockGenRequestId_(requestIdSeq());
+  const payload = { requestId: state.requestId, name, addr, owner };
+  if (overrideDuplicate) payload.overrideDuplicate = true;
+
+  state.submitting = true;
+  try {
+    const { status, body } = await callCreateApi(payload);
+    if (status === 409) {
+      state.toasts.push({ msg: body.error, isDuplicate: true, body });
+      return;
+    }
+    if (status < 200 || status >= 300 || !body.success) throw new Error(body.error || '未知錯誤');
+
+    const refetchResult = await mirrorRefetchPharmacies_(state, fetchFreshPharmacies, true);
+    let toastMsg = `已建立新客戶（代號 ${body.customerId}）`;
+    if (!refetchResult.ok) {
+      toastMsg += '，但客戶清單更新失敗，請稍後下拉重新整理';
+      state.pharmacies.push({ id: body.customerId, name, address: addr, owner });
+    }
+    state.toasts.push({ msg: toastMsg, isError: !refetchResult.ok });
+    mirrorResetCreateCustomerFields_(state);
+    state.currentStoreId = body.customerId;
+    state.screen = '3-record-customer';
+  } catch (e) {
+    state.toasts.push({ msg: '建立失敗：' + e.message, isError: true });
+  } finally {
+    state.submitting = false;
+  }
+}
+
+// 3a. 連續建立兩家店：requestId 不同
+{
+  const state = makeFv2State_();
+  let seq = 0;
+  const requestIdSeq = () => ++seq;
+  const createCalls = [];
+  const callCreateApi = async (payload) => { createCalls.push(payload); return { status: 200, body: { success: true, customerId: 'C' + createCalls.length } }; };
+  const fetchFreshPharmacies = async () => [];
+  await mirrorSubmitCreateCustomer_(state, { name: '店A', addr: '地址A', owner: '我' }, { callCreateApi, fetchFreshPharmacies }, requestIdSeq);
+  const firstReqId = createCalls[0].requestId;
+  check('3a：第一家建立成功，進記錄畫面', state.screen === '3-record-customer' && state.currentStoreId === 'C1');
+  check('3a：第一家成功後 requestId 被清空', state.requestId === null);
+  await mirrorSubmitCreateCustomer_(state, { name: '店B', addr: '地址B', owner: '老爸' }, { callCreateApi, fetchFreshPharmacies }, requestIdSeq);
+  check('3a：第二家也建立成功', state.currentStoreId === 'C2');
+  check('3a：第二家用的 requestId 跟第一家不同', createCalls[1].requestId !== firstReqId);
+}
+
+// 3b. 失敗重試：requestId 保持相同
+{
+  const state = makeFv2State_();
+  let seq = 0;
+  const requestIdSeq = () => ++seq;
+  const createCalls = [];
+  let failFirst = true;
+  const callCreateApi = async (payload) => {
+    createCalls.push(payload);
+    if (failFirst) { failFirst = false; return { status: 502, body: { error: 'GAS 逾時' } }; }
+    return { status: 200, body: { success: true, customerId: 'C9' } };
+  };
+  const fetchFreshPharmacies = async () => [];
+  await mirrorSubmitCreateCustomer_(state, { name: '店C', addr: '地址C', owner: '我' }, { callCreateApi, fetchFreshPharmacies }, requestIdSeq);
+  check('3b：第一次送出失敗，toast有「建立失敗」字樣', state.toasts.some(t => t.msg.includes('建立失敗')));
+  check('3b：失敗後 requestId 沒被清空', state.requestId !== null);
+  const reqIdAfterFail = state.requestId;
+  await mirrorSubmitCreateCustomer_(state, { name: '店C', addr: '地址C', owner: '我' }, { callCreateApi, fetchFreshPharmacies }, requestIdSeq);
+  check('3b：重試送出用的 requestId 跟第一次相同', createCalls[1].requestId === reqIdAfterFail);
+  check('3b：重試成功後 requestId 才被清空', state.requestId === null);
+}
+
+// 3c. 409重複後「不是，仍然新建」重試：requestId 保持相同
+{
+  const state = makeFv2State_();
+  let seq = 0;
+  const requestIdSeq = () => ++seq;
+  const createCalls = [];
+  let first = true;
+  const callCreateApi = async (payload) => {
+    createCalls.push(payload);
+    if (first) { first = false; return { status: 409, body: { error: '找到可能相似的既有客戶', candidates: [{ id: 'C5', name: '舊店', address: '舊地址' }] } }; }
+    return { status: 200, body: { success: true, customerId: 'C6' } };
+  };
+  const fetchFreshPharmacies = async () => [];
+  await mirrorSubmitCreateCustomer_(state, { name: '店D', addr: '地址D', owner: '我' }, { callCreateApi, fetchFreshPharmacies }, requestIdSeq);
+  check('3c：409後 requestId 沒被清空', state.requestId !== null);
+  const reqIdAfter409 = state.requestId;
+  await mirrorSubmitCreateCustomer_(state, { name: '店D', addr: '地址D', owner: '我', overrideDuplicate: true }, { callCreateApi, fetchFreshPharmacies }, requestIdSeq);
+  check('3c：「不是，仍然新建」送出用的 requestId 跟 409 那次相同', createCalls[1].requestId === reqIdAfter409);
+  check('3c：成功後 requestId 被清空', state.requestId === null);
+}
+
+// 3d. 成功後清空 lat/lng 暫存
+{
+  const state = makeFv2State_();
+  state.lat = 25.1; state.lng = 121.5;
+  let seq = 0;
+  const requestIdSeq = () => ++seq;
+  const callCreateApi = async () => ({ status: 200, body: { success: true, customerId: 'C7' } });
+  const fetchFreshPharmacies = async () => [];
+  await mirrorSubmitCreateCustomer_(state, { name: '店E', addr: '地址E', owner: '我' }, { callCreateApi, fetchFreshPharmacies }, requestIdSeq);
+  check('3d：成功後 lat/lng 被清空', state.lat === null && state.lng === null);
+}
+
+// 3e. refetch失敗：合併訊息（不被蓋掉、不誤判成建立失敗），仍然進記錄畫面，塞暫時資料
+{
+  const state = makeFv2State_();
+  let seq = 0;
+  const requestIdSeq = () => ++seq;
+  const callCreateApi = async () => ({ status: 200, body: { success: true, customerId: 'C8' } });
+  const fetchFreshPharmacies = async () => { throw new Error('網路錯誤'); };
+  await mirrorSubmitCreateCustomer_(state, { name: '店F', addr: '地址F', owner: '老爸' }, { callCreateApi, fetchFreshPharmacies }, requestIdSeq);
+  check('3e：refetch失敗仍然進記錄畫面', state.screen === '3-record-customer' && state.currentStoreId === 'C8');
+  check('3e：只有一個toast（沒有被蓋掉、沒有多跳一個）', state.toasts.length === 1);
+  check('3e：合併訊息同時包含「已建立新客戶」跟「客戶清單更新失敗」', state.toasts[0].msg.includes('已建立新客戶') && state.toasts[0].msg.includes('客戶清單更新失敗'));
+  check('3e：不會誤判成「建立失敗：」', !state.toasts[0].msg.includes('建立失敗：'));
+  check('3e：成功後 requestId 仍然被清空（refetch失敗不影響這件事）', state.requestId === null);
+  check('3e：塞了一筆暫時資料到pharmacies，用的是剛送出的店名/地址', state.pharmacies.some(p => p.id === 'C8' && p.name === '店F' && p.address === '地址F'));
+}
+
 console.log(`共 ${pass + fail} 項斷言，通過 ${pass} 項`);
 if (fail > 0) { console.log(`失敗 ${fail} 項`); process.exit(1); }
 console.log('全部通過');
