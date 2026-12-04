@@ -47,3 +47,6 @@ ACCESS_GUARD_MODE = "observe"
 CORS_RESTRICT     = "off"
 # 逗號分隔可填多個來源；目前只有 GitHub Pages 正式網域，CORS_RESTRICT=on 後才會真的套用。
 ALLOWED_ORIGIN    = "https://bh06211301.github.io"
+# 2026-12-04：本機測試來源（CLAUDE.md 規定的 `npx serve . -l 3000`），CORS_RESTRICT=on 後才會
+# 真的套用；沒先補這個，之後開 CORS 限制會連本機測試都一起擋掉。
+DEV_ALLOWED_ORIGIN = "http://localhost:3000"

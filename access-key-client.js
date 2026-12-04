@@ -103,6 +103,15 @@
     return true;
   }
 
+  // 登入成功後要不要自動整頁重新整理——2026-12-04 新增：只有「頁面剛載入、還沒存金鑰」這種
+  // 情況（isInitialLoad）才能安全地自動整頁重新整理，因為這時使用者不可能已經在填任何表單。
+  // 背景驗證發現金鑰過期、或任何一次 fetch 收到 401 才跳出的登入框，都代表使用者可能正在使用
+  // 中（填拜訪紀錄、新增客戶表單等），這兩種情況絕對不能自動重新整理，否則會把使用者還沒送出
+  // 的輸入內容整頁清空——只能關閉登入框、顯示一次性提示，讓使用者自己決定要不要重新整理。
+  function shouldAutoReloadOnLogin_({ isInitialLoad }) {
+    return !!isInitialLoad;
+  }
+
   // 登入框裡要顯示的訊息文字。
   function describeLoginFailureMessage_(kind) {
     switch (kind) {
@@ -167,6 +176,9 @@
   // ---------- 登入框（單例，一次只有一個；不是固定角標，不會持續顯示） ----------
 
   let modalEl_ = null;
+  // 這次跳出的登入框是不是「頁面剛載入、還沒存金鑰」那種（見 shouldAutoReloadOnLogin_ 註解）。
+  // 已經開著的登入框只更新訊息、不疊第二個時，這個值維持原本第一次顯示時的狀態。
+  let modalIsInitialLoad_ = false;
 
   function closeLoginModal_() {
     try { if (modalEl_) { modalEl_.remove(); modalEl_ = null; } } catch (e) {}
@@ -180,10 +192,34 @@
     } catch (e) {}
   }
 
+  // 登入成功但不自動重新整理時顯示的一次性提示：非阻塞、不蓋住頁面，使用者自己決定要不要點
+  // 「重新整理」。幾秒後自動淡出，不需要使用者手動關閉也不會一直卡在畫面上。
+  function showPostLoginNotice_() {
+    try {
+      const el = document.createElement('div');
+      el.setAttribute('style', [
+        'position:fixed', 'left:50%', 'bottom:20px', 'transform:translateX(-50%)',
+        `z-index:${MODAL_Z_INDEX_ - 1}`, 'background:#1a1a1a', 'color:#fff',
+        'padding:10px 14px', 'border-radius:8px', 'font-size:13px',
+        'font-family:system-ui,-apple-system,sans-serif', 'display:flex', 'align-items:center',
+        'gap:10px', 'box-shadow:0 2px 10px rgba(0,0,0,.3)', 'max-width:90vw', 'box-sizing:border-box',
+      ].join(';'));
+      el.innerHTML = `
+        <span>已登入</span>
+        <button style="padding:4px 10px;border:none;border-radius:6px;background:#2a6;color:#fff;font-size:12px;">重新整理</button>
+      `;
+      el.querySelector('button').addEventListener('click', () => location.reload());
+      document.body.appendChild(el);
+      setTimeout(() => { try { el.remove(); } catch (e) {} }, 6000);
+    } catch (e) { /* 提示顯示失敗不影響已經成功的登入狀態 */ }
+  }
+
   // bypassDismiss：401 情境用，無視「稍後」狀態強制顯示。已經開著的登入框只更新訊息，不疊第二個。
-  function showLoginModal_(message) {
+  // isInitialLoad：這次顯示是不是「頁面剛載入、還沒存金鑰」那種（見 shouldAutoReloadOnLogin_）。
+  function showLoginModal_(message, isInitialLoad) {
     try {
       if (modalEl_) { setModalMessage_(message); return; }
+      modalIsInitialLoad_ = !!isInitialLoad;
 
       const backdrop = document.createElement('div');
       backdrop.setAttribute('style', [
@@ -226,7 +262,13 @@
         }
         if (outcome === 'ok') {
           setStoredKey_(candidate);
+          const reloadAfterClose = shouldAutoReloadOnLogin_({ isInitialLoad: modalIsInitialLoad_ });
           closeLoginModal_();
+          if (reloadAfterClose) {
+            location.reload();
+          } else {
+            showPostLoginNotice_();
+          }
         } else if (outcome === 'wrong') {
           setModalMessage_(describeLoginFailureMessage_('wrong'));
         } else {
@@ -266,7 +308,7 @@
     const dismissed = !wasReset && getDismissedFlag_();
 
     if (shouldAutoPromptOnLoad_({ hasKey, dismissed })) {
-      showLoginModal_('');
+      showLoginModal_('', true); // 頁面剛載入、還沒存金鑰：登入成功後可以安全地自動重新整理
       return;
     }
     if (hasKey) {
@@ -274,7 +316,8 @@
       checkKeyAgainstServer_(getStoredKey_())
         .then(outcome => {
           if (shouldPromptAfterBackgroundCheck_({ outcome, dismissed: getDismissedFlag_() })) {
-            showLoginModal_(describeLoginFailureMessage_('expired'));
+            // 使用者可能已經在使用頁面（填表單中），不能自動重新整理，見 showPostLoginNotice_。
+            showLoginModal_(describeLoginFailureMessage_('expired'), false);
           }
         })
         .catch(() => { /* 網路失敗或離線：靜默，不彈窗、不阻擋畫面 */ });
@@ -317,7 +360,9 @@
       return nativeFetch_(input, patchedInit).then(res => {
         try {
           if (isWorker && res.status === 401 && shouldPromptOn401_()) {
-            showLoginModal_('');
+            // 這次請求是在頁面使用中發出的（不是剛載入），使用者可能正在填表單，不能自動重新
+            // 整理，見 showPostLoginNotice_。
+            showLoginModal_('', false);
           }
         } catch (e) { /* 提示顯示失敗不影響回應本身 */ }
         return res;
@@ -336,6 +381,7 @@
     toUrlString_, originOf_, isWorkerUrl_, buildMergedHeaders_,
     parseAndStripResetKeyParam_,
     shouldAutoPromptOnLoad_, shouldPromptAfterBackgroundCheck_, shouldPromptOn401_,
+    shouldAutoReloadOnLogin_,
     describeLoginFailureMessage_,
     getStoredKey_, setStoredKey_, clearStoredKey_,
     getDismissedFlag_, setDismissedFlag_,
