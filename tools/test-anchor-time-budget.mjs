@@ -37,16 +37,12 @@ function fv2ResolveWorkEndTime_(rawStr, todayStr) {
   return obj.value;
 }
 
-function fv2AnchorBudget_(rows, nowMin, departMin, workEndMin) {
-  const isAnchor = r => TODAY_PLAN_ANCHOR_SOURCES_.indexOf(r.source) >= 0;
+// 2026-12-07：fv2AnchorBudget_ 的 baseline／逐列累加邏輯抽成共用的 fv2WalkRemaining_
+// （field-v2.html 的首頁進度條「跑不跑得完」要重用同一套投影邏輯），行為完全不變，只是搬位置。
+function fv2WalkRemaining_(rows, nowMin, departMin, onPendingRow) {
   const isDone = r => TODAY_PLAN_DONE_STATUSES_.indexOf(r.status) >= 0;
-  const hasAnchor = rows.some(isAnchor);
-  if (!hasAnchor) return { hasAnchor: false, dataIncomplete: false };
-
   const firstPendingIdx = rows.findIndex(r => !isDone(r));
-  if (firstPendingIdx < 0) {
-    return { hasAnchor: true, dataIncomplete: false, allDone: true, finishMin: null, slackMin: null, timeLeftMin: null, anchorReserveMin: 0, freeMin: null };
-  }
+  if (firstPendingIdx < 0) return { dataIncomplete: false, allDone: true, baseline: null, finishMin: null };
 
   let baselineMin = null;
   if (firstPendingIdx === 0) {
@@ -57,12 +53,10 @@ function fv2AnchorBudget_(rows, nowMin, departMin, workEndMin) {
     const prevStay = fv2NumOrNull_(prev.stayMin);
     baselineMin = (prevArrival !== null && prevStay !== null) ? prevArrival + prevStay : null;
   }
-  if (baselineMin === null) return { hasAnchor: true, dataIncomplete: true };
+  if (baselineMin === null) return { dataIncomplete: true, allDone: false, baseline: null, finishMin: null };
 
   const baseline = Math.max(nowMin, baselineMin);
   let cum = baseline;
-  let anchorReserveMin = 0;
-  let nextCost = null;
   for (let i = firstPendingIdx; i < rows.length; i++) {
     const row = rows[i];
     if (isDone(row)) continue;
@@ -76,18 +70,70 @@ function fv2AnchorBudget_(rows, nowMin, departMin, workEndMin) {
       const prevStay = fv2NumOrNull_(rows[i - 1].stayMin);
       legMin = (arrival !== null && prevArrival !== null && prevStay !== null) ? arrival - prevArrival - prevStay : null;
     }
-    if (legMin === null || stay === null) return { hasAnchor: true, dataIncomplete: true };
+    if (legMin === null || stay === null) return { dataIncomplete: true, allDone: false, baseline: null, finishMin: null };
     const cost = legMin + stay;
-    if (nextCost === null) nextCost = cost;
     cum += cost;
-    if (isAnchor(row)) anchorReserveMin += cost;
+    if (onPendingRow) onPendingRow(row, cost);
   }
+  return { dataIncomplete: false, allDone: false, baseline, finishMin: cum };
+}
 
-  const finishMin = cum;
+function fv2AnchorBudget_(rows, nowMin, departMin, workEndMin) {
+  const isAnchor = r => TODAY_PLAN_ANCHOR_SOURCES_.indexOf(r.source) >= 0;
+  const hasAnchor = rows.some(isAnchor);
+  if (!hasAnchor) return { hasAnchor: false, dataIncomplete: false };
+
+  let anchorReserveMin = 0;
+  let nextCost = null;
+  const proj = fv2WalkRemaining_(rows, nowMin, departMin, (row, cost) => {
+    if (nextCost === null) nextCost = cost;
+    if (isAnchor(row)) anchorReserveMin += cost;
+  });
+  if (proj.allDone) {
+    return { hasAnchor: true, dataIncomplete: false, allDone: true, finishMin: null, slackMin: null, timeLeftMin: null, anchorReserveMin: 0, freeMin: null };
+  }
+  if (proj.dataIncomplete) return { hasAnchor: true, dataIncomplete: true };
+
+  const finishMin = proj.finishMin;
   const slackMin = workEndMin - finishMin; // 只保留供參考/顯示，不用於任何判斷
-  const timeLeftMin = workEndMin - baseline; // 判斷用：從「現在」算到工作結束
+  const timeLeftMin = workEndMin - proj.baseline; // 判斷用：從「現在」算到工作結束
   const freeMin = timeLeftMin - anchorReserveMin;
-  return { hasAnchor: true, dataIncomplete: false, allDone: false, baseline, finishMin, slackMin, timeLeftMin, anchorReserveMin, freeMin, nextCost };
+  return { hasAnchor: true, dataIncomplete: false, allDone: false, baseline: proj.baseline, finishMin, slackMin, timeLeftMin, anchorReserveMin, freeMin, nextCost };
+}
+
+// 2026-12-07：首頁進度條「跑不跑得完」純函式（field-v2.html 同名函式）。
+const FV2_ETA_SLACK_WARN_MIN_ = 15;
+const FV2_ETA_SLACK_DANGER_MIN_ = -30;
+function fv2EtaLevel_(slackMin) {
+  if (slackMin === null || slackMin === undefined) return null;
+  if (slackMin <= FV2_ETA_SLACK_DANGER_MIN_) return 'atrisk';
+  if (slackMin < FV2_ETA_SLACK_WARN_MIN_) return 'tight';
+  return null;
+}
+function fv2HomeProgress_(rows, nowMin, departMin, workEndMin) {
+  const total = rows.length;
+  const doneCount = rows.filter(r => TODAY_PLAN_DONE_STATUSES_.indexOf(r.status) >= 0).length;
+  const skippedCount = rows.filter(r => r.status === '跳過').length;
+  const pct = total ? Math.round(doneCount / total * 100) : 0;
+  const proj = fv2WalkRemaining_(rows, nowMin, departMin);
+  if (proj.dataIncomplete || proj.allDone) {
+    return { total, doneCount, skippedCount, pct, finishMin: null, slackMin: null, level: null };
+  }
+  const finishMin = proj.finishMin;
+  const slackMin = workEndMin - finishMin;
+  return { total, doneCount, skippedCount, pct, finishMin, slackMin, level: fv2EtaLevel_(slackMin) };
+}
+function minutesToHHMM_(totalMin) {
+  const h = Math.floor(totalMin / 60) % 24, m = Math.round(totalMin % 60);
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+function fv2EtaMessage_(level, finishMin, workEndMin) {
+  if (!level) return '';
+  const hhmm = minutesToHHMM_(finishMin);
+  const overMin = Math.round(finishMin - workEndMin);
+  if (level === 'atrisk') return `預估 ${hhmm} 收工，超過 ${Math.max(overMin, 0)} 分鐘，預估明顯超時，建議大幅減少站數`;
+  if (overMin > 0) return `預估 ${hhmm} 收工，超過 ${overMin} 分鐘，考慮減少站數`;
+  return `預估 ${hhmm} 收工，只剩 ${-overMin} 分鐘餘裕，考慮減少站數`;
 }
 
 function fv2FindNextRow_(rows) {
