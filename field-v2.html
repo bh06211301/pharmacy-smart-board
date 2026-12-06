@@ -89,10 +89,6 @@
   }
   .tag.tier-hot { background: var(--sr-danger-soft); color: var(--sr-ink); }
   .tag.warn { background: var(--sr-danger-tint); color: var(--sr-danger); }
-  .tl-pref-badge {
-    font-size: var(--sr-text-2xs); border: 1px solid var(--sr-primary); color: var(--sr-primary);
-    border-radius: var(--sr-radius-sm); padding: 1px 5px; margin-right: 4px; font-weight: var(--sr-weight-bold);
-  }
   .fixed-info summary { cursor: pointer; list-style: none; }
   .fixed-info summary::-webkit-details-marker { display: none; }
   .fixed-info summary::after { content: '▸'; float: right; color: var(--sr-ink-2); }
@@ -1424,21 +1420,6 @@ function fv2Tags_(storeId) {
   if (ph && ph.owner === '老爸') tags.push({ cls: '', text: '老爸的店' });
   return tags;
 }
-// planner.html「期望順序」標記（第一站／優先／最後一站）目前只存在 localStorage，不是
-// 「今日行程」表的欄位（見 planner.html 的「期望順序標記存檔」區塊），所以只能在同一台裝置／
-// 瀏覽器讀到──跨裝置會看不到這個標記，field-v2 這裡只顯示，不提供修改入口。
-function fv2RoutePrefLabel_(storeId) {
-  if (!storeId) return '';
-  try {
-    const raw = localStorage.getItem(`routePref:${FV2.date}`);
-    const map = raw ? JSON.parse(raw) : {};
-    const pref = map[storeId];
-    if (pref === 'first') return '第一站';
-    if (pref === 'last') return '最後一站';
-    if (pref === 'priority') return '優先';
-  } catch (e) {}
-  return '';
-}
 
 // ---- 讀取真實資料（GET only） ----
 async function fv2LoadAll() {
@@ -1498,10 +1479,9 @@ function fv2RenderHome() {
   } else {
     const r = rows[nextIdx];
     const tags = fv2Tags_(r.storeId).map(t => `<span class="tag ${t.cls}">${escapeHtml_(t.text)}</span>`).join('');
-    const prefLabel = fv2RoutePrefLabel_(r.storeId);
     nextEl.innerHTML = `
       <div class="store-meta">第 ${nextIdx + 1} 站${r.arrival ? ' · 預計 ' + escapeHtml_(r.arrival) + ' 到' : ''}</div>
-      <div class="store-name">${prefLabel ? `<span class="tl-pref-badge">${escapeHtml_(prefLabel)}</span>` : ''}${escapeHtml_(r.name)}</div>
+      <div class="store-name">${escapeHtml_(r.name)}</div>
       <div class="store-meta">${escapeHtml_(r.address || '')}</div>
       <div class="tag-row">${tags}</div>
       <div class="store-meta" style="margin-top:var(--sr-space-3)">拜訪目的：${escapeHtml_((r.purposes || []).join('、') || '—')}${r.purposeNote ? '　備註：' + escapeHtml_(r.purposeNote) : ''}</div>
@@ -1524,9 +1504,8 @@ function fv2RenderHome() {
     else if (i === nextIdx) { cls = 'current'; sub = `目前站 · ${(r.purposes || []).join('、') || '—'}`; }
     else { sub = `${r.arrival ? '預計 ' + r.arrival + ' 到 · ' : ''}${(r.purposes || []).join('、') || '—'}`; }
     const stopKey = r.storeId || r.address || String(i);
-    const prefLabel = fv2RoutePrefLabel_(r.storeId);
     return `<div class="stop-row ${cls}" data-stop-toggle="${escapeHtml_(stopKey)}" style="cursor:pointer">
-        <div class="stop-dot">${dot}</div><div class="stop-main"><div class="stop-name">${prefLabel ? `<span class="tl-pref-badge">${escapeHtml_(prefLabel)}</span>` : ''}${escapeHtml_(r.name)}</div><div class="stop-sub">${sub}</div></div>
+        <div class="stop-dot">${dot}</div><div class="stop-main"><div class="stop-name">${escapeHtml_(r.name)}</div><div class="stop-sub">${sub}</div></div>
       </div>
       <div class="stop-detail" data-stop-detail="${escapeHtml_(stopKey)}" hidden></div>`;
   }).join('') || '<div class="center-note">今天還沒有排任何站點</div>';

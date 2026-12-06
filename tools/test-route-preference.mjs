@@ -2,7 +2,10 @@
 // 跟 tools/test-reverse-route-order.mjs 同一個慣例：複製貼上 planner.html 的純邏輯函式，不是
 // import（planner.html 只是一份內嵌 <script> 的靜態頁面，沒有對外匯出）。改動 planner.html 的
 // setRoutePreference_／groupByRoutePreference_／hasAnyRoutePreference_／buildRoutePreferencePlan_／
-// assembleRouteOrder_／routeOrderPreferenceWarnings_ 時，這份測試也要同步複製貼上。
+// assembleRouteOrder_／routeOrderPreferenceWarnings_／priorityGroupAnchorIds_／
+// unspecifiedGroupAnchorIds_ 時，這份測試也要同步複製貼上。
+// 2026-12-07 審查後補充：§7「分段優化起訖點」涵蓋 calcRouteWithPreference_ 怎麼決定每一次
+// optimize 呼叫的 origin/destination（純函式層級，不含實際打 API）。
 // 執行：node tools/test-route-preference.mjs
 
 // ---- 原封不動複製自 planner.html（2026-12-06 版）----
@@ -53,6 +56,21 @@ function assembleRouteOrder_(plan, priorityOrderIds, unspecifiedOrderIds) {
   order.push(...unspecifiedOrderIds);
   if (plan.lastId) order.push(plan.lastId);
   return order;
+}
+
+function priorityGroupAnchorIds_(plan) {
+  return {
+    originId: plan.firstId || null,
+    destId: plan.lastId || (plan.unspecifiedIds.length ? plan.unspecifiedIds[0] : null),
+  };
+}
+
+function unspecifiedGroupAnchorIds_(plan, priorityOrderIds) {
+  const lastPriorityId = (priorityOrderIds && priorityOrderIds.length) ? priorityOrderIds[priorityOrderIds.length - 1] : null;
+  return {
+    originId: lastPriorityId || plan.firstId || null,
+    destId: plan.lastId || null,
+  };
 }
 
 function routeOrderPreferenceWarnings_(rows) {
@@ -234,6 +252,55 @@ function row(id, routePref, status) {
     reverseRouteOrderDisabledReason_([row('A'), row('B')], 'route', true), null);
   assertEqual('少於2站優先於標記檢查，訊息不變',
     reverseRouteOrderDisabledReason_([row('A', 'first')], 'route', true), '清單少於 2 站，不需要反轉順序');
+}
+
+// ============================================================
+// 7. 分段優化起訖點（priorityGroupAnchorIds_／unspecifiedGroupAnchorIds_）：
+//    calcRouteWithPreference_ 怎麼決定每一次 optimize 呼叫的 origin/destination，
+//    涵蓋「只有優先組」「只有不指定組」「兩組皆有」「有第一站＋最後一站」「只有最後一站」。
+// ============================================================
+{
+  // 7a. 只有優先組（第一站+優先2家，沒有不指定組、沒有最後一站）
+  //     優先組 origin=第一站；destId 沒有最後一站也沒有不指定組 → null（呼叫端退回住家）
+  const planA = buildRoutePreferencePlan_([row('S', 'first'), row('P1', 'priority'), row('P2', 'priority')]);
+  assertEqual('7a 只有優先組：origin=第一站，dest=null（沒有最後一站/不指定組可借）',
+    priorityGroupAnchorIds_(planA), { originId: 'S', destId: null });
+  // 不指定組是空的，不會真的被呼叫，但函式本身仍可呼叫驗證：origin 接優先組排好的最後一家
+  assertEqual('7a 不指定組起訖點：origin 接優先組排序結果最後一家，dest=null',
+    unspecifiedGroupAnchorIds_(planA, ['P2', 'P1']), { originId: 'P1', destId: null });
+
+  // 7b. 只有不指定組（沒有第一站/最後一站/優先組，就是完全沒標記的情況）
+  //     優先組是空的，priorityGroupAnchorIds_ 仍可呼叫：origin=null，dest 借不指定組第一家
+  const planB = buildRoutePreferencePlan_([row('U1'), row('U2'), row('U3')]);
+  assertEqual('7b 只有不指定組：優先組 origin=null，dest 借不指定組清單第一家當方向參考',
+    priorityGroupAnchorIds_(planB), { originId: null, destId: 'U1' });
+  assertEqual('7b 不指定組起訖點：沒有優先組排序結果、沒有第一站 → origin=null，dest=null',
+    unspecifiedGroupAnchorIds_(planB, []), { originId: null, destId: null });
+
+  // 7c. 兩組皆有（第一站+優先2家+不指定2家+最後一站）
+  const planC = buildRoutePreferencePlan_([
+    row('S', 'first'), row('P1', 'priority'), row('P2', 'priority'),
+    row('U1'), row('U2'), row('E', 'last'),
+  ]);
+  assertEqual('7c 優先組：origin=第一站，dest=最後一站（兩組皆有時優先用最後一站，不借不指定組）',
+    priorityGroupAnchorIds_(planC), { originId: 'S', destId: 'E' });
+  assertEqual('7c 不指定組：origin 接優先組排序結果最後一家，dest=最後一站',
+    unspecifiedGroupAnchorIds_(planC, ['P2', 'P1']), { originId: 'P1', destId: 'E' });
+
+  // 7d. 有第一站＋最後一站，但中間優先/不指定都只有 1 家（不會真的打 optimize，仍驗證起訖點邏輯）
+  const planD = buildRoutePreferencePlan_([row('S', 'first'), row('P1', 'priority'), row('U1'), row('E', 'last')]);
+  assertEqual('7d 優先組：origin=第一站，dest=最後一站', priorityGroupAnchorIds_(planD), { originId: 'S', destId: 'E' });
+  assertEqual('7d 不指定組：origin=優先組（只有1家，排序結果就是自己），dest=最後一站',
+    unspecifiedGroupAnchorIds_(planD, ['P1']), { originId: 'P1', destId: 'E' });
+
+  // 7e. 只有最後一站（沒有第一站，優先/不指定都有多家）
+  const planE = buildRoutePreferencePlan_([row('P1', 'priority'), row('P2', 'priority'), row('U1'), row('U2'), row('E', 'last')]);
+  assertEqual('7e 優先組：origin=null（沒有第一站），dest=最後一站', priorityGroupAnchorIds_(planE), { originId: null, destId: 'E' });
+  assertEqual('7e 不指定組：origin 接優先組排序結果最後一家（沒有第一站可退），dest=最後一站',
+    unspecifiedGroupAnchorIds_(planE, ['P2', 'P1']), { originId: 'P1', destId: 'E' });
+  // 優先組萬一是空的（理論上 planE 不會，這裡單獨驗證 unspecifiedGroupAnchorIds_ 的退階邏輯）
+  assertEqual('7e 不指定組起訖點：優先組排序結果是空陣列、也沒有第一站 → origin=null',
+    unspecifiedGroupAnchorIds_({ firstId: null, lastId: 'E' }, []), { originId: null, destId: 'E' });
 }
 
 console.log(`\n共 ${total} 筆斷言，通過 ${passed} 項`);

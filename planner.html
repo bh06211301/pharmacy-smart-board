@@ -2003,9 +2003,10 @@ async function syncTodayListImpl_() {
 }
 
 // ══════════════════════════════
-// 期望順序標記存檔：目前只存 localStorage（key 含日期），不是「今日行程」表的欄位——
-// 加欄位要先問過使用者（CLAUDE.md「新增寫入目標先問」規則），這次先用不碰試算表的方式做。
-// 代價：只在同一台裝置/瀏覽器有效，換裝置或外勤模式（field-v2）看不到這個標記。
+// 期望順序標記存檔：只存 localStorage（key 含日期），不是「今日行程」表的欄位——加欄位要先問過
+// 使用者（CLAUDE.md「新增寫入目標先問」規則）。2026-12-07 使用者審查後定案：這個標記只給電腦
+// 規劃頁（planner.html）自己用，刻意不做跨裝置／field-v2 同步（電腦跟手機瀏覽器不同，localStorage
+// 本來就讀不到彼此；field-v2.html 這個分支完全不動，避免跟另外兩個同時在改它的分支衝突）。
 // ══════════════════════════════
 function routePrefStorageKey_(dateKey) { return `routePref:${dateKey}`; }
 function loadRoutePrefs_(dateKey) {
@@ -2853,9 +2854,9 @@ function reverseRouteOrderDisabledReason_(rows, orderMode_, hasRouteData) {
 // 今日清單：期望順序標記（第一站／優先／最後一站／不指定，2026-12-06）
 // 純邏輯函式刻意跟 DOM/網路 I/O 分開寫，方便單元測試原封不動複製貼上，見
 // tools/test-route-preference.mjs 開頭的註解——改這幾支時那份測試也要同步複製貼上。
-// ⚠ 標記目前只存在 localStorage（見 ROUTE_PREF_STORAGE_PREFIX_ 相關函式），不是「今日行程」表
-// 的欄位——跨裝置／外勤模式（field-v2）目前看不到這個標記，需要先在試算表加欄位才能做到，
-// 已在這次回報列成待核准項目，這裡先不動 worker.js／gas-backend 的寫入白名單。
+// ⚠ 標記只存在 localStorage（見 routePrefStorageKey_ 等相關函式），不是「今日行程」表的欄位，
+// 刻意只給電腦規劃頁自己用，不做跨裝置／field-v2 同步（2026-12-07 使用者審查後定案，field-v2.html
+// 這個分支完全不動）——這裡沒有動 worker.js／gas-backend 的寫入白名單。
 // ══════════════════════════════
 
 // 設定某一列的期望順序，處理「第一站／最後一站只能有一家」：新選一家，原本那家自動退回不指定。
@@ -2917,6 +2918,32 @@ function assembleRouteOrder_(plan, priorityOrderIds, unspecifiedOrderIds) {
   order.push(...unspecifiedOrderIds);
   if (plan.lastId) order.push(plan.lastId);
   return order;
+}
+
+// 優先組 optimize 呼叫的起訖點（回傳店家 id，不是座標——呼叫端自己用 id 查座標，方便這支純
+// 函式單元測試）：
+//   起點＝第一站（有的話，沒有就回 null，呼叫端退回公司 ORIGIN_ADDR）
+//   終點方向＝最後一站（有的話），兩者都沒有的話借「不指定組清單上第一家」當方向參考——這只是
+//   給這次 optimize 一個「大概要往哪裡走」的方向提示，不代表不指定組最後真的會從那家開始接；
+//   不指定組自己也會各自 optimize 一次，實際接點是看 unspecifiedGroupAnchorIds_ 怎麼接。
+//   都沒有（沒有最後一站也沒有不指定組）就回 null，呼叫端退回住家 DEST_ADDR。
+function priorityGroupAnchorIds_(plan) {
+  return {
+    originId: plan.firstId || null,
+    destId: plan.lastId || (plan.unspecifiedIds.length ? plan.unspecifiedIds[0] : null),
+  };
+}
+
+// 不指定組 optimize 呼叫的起訖點：
+//   起點接在「優先組排好之後的最後一家」（priorityOrderIds 的最後一個）；優先組是空的就接第一站；
+//   兩者都沒有就回 null，呼叫端退回公司 ORIGIN_ADDR。
+//   終點＝最後一站（有的話），沒有就回 null，呼叫端退回住家 DEST_ADDR。
+function unspecifiedGroupAnchorIds_(plan, priorityOrderIds) {
+  const lastPriorityId = (priorityOrderIds && priorityOrderIds.length) ? priorityOrderIds[priorityOrderIds.length - 1] : null;
+  return {
+    originId: lastPriorityId || plan.firstId || null,
+    destId: plan.lastId || null,
+  };
 }
 
 // 手動拖曳（或任何方式）造成目前順序違反「第一站／最後一站」標記時的警示——不自動改回順序，
@@ -3493,6 +3520,14 @@ async function optimizeSubgroupOrder_(groupStops, originLoc, destLoc) {
   return order.map(i => groupStops[i]?.id).filter(Boolean);
 }
 
+// ⚠ 取捨：優先組跟不指定組是「各自」optimize，不是把兩組攤平成一次全域最佳化——兩組交接處
+// （優先組排好的最後一家→不指定組排好的第一家）這一段車程，沒有被任何一次 optimize 呼叫真正
+// 看過（優先組 optimize 時只知道「終點大概在不指定組第一家附近」當方向參考，不指定組 optimize
+// 時才真正知道要從優先組最後一家出發），實務上可能比「完全不分組、一次全域最佳化」多繞一點路。
+// 换成真正全域最佳的做法，等於要先試過不指定組所有排列才能回頭決定優先組怎麼接，呼叫次數會隨
+// 不指定組大小爆炸成不可控——用「多 1~2 次 optimize 呼叫換到一個合理但非最佳的交接」是這次選擇
+// 的取捨，不是沒注意到這個落差。
+//
 // 有「第一站／優先／最後一站」標記時的路線計算：起點→第一站→優先組(optimize)→不指定組(optimize)
 // →最後一站→終點。優先組/不指定組各自最多打 1 次 optimize 呼叫（0~1 家不用打），決定完整站序後
 // 重用既有的 recalcManualOrderTimes_()（跟手動拖曳後重算同一套）打最後 1 次 optimizeWaypointOrder:
@@ -3512,24 +3547,20 @@ async function calcRouteWithPreference_(allStops) {
 
     const plan = buildRoutePreferencePlan_(stops);
     const byId = new Map(stops.map(s => [s.id, s]));
-    const firstLoc = plan.firstId && byId.has(plan.firstId) ? byId.get(plan.firstId).loc : null;
-    const lastLoc = plan.lastId && byId.has(plan.lastId) ? byId.get(plan.lastId).loc : null;
+    const anchorLoc_ = id => (id && byId.has(id)) ? byId.get(id).loc : null;
 
-    // 優先組：起點用第一站（有的話），終點方向用最後一站（有的話），不然用不指定組第一家當
-    // 方向參考（純粹是給 optimize 一個大致方向，不代表不指定組真的會從那家開始）。
+    // 起訖點怎麼選見 priorityGroupAnchorIds_／unspecifiedGroupAnchorIds_（純函式，單元測試見
+    // tools/test-route-preference.mjs 的「起訖點選擇」區塊），這裡只負責把選到的 id 轉成座標。
+    const priorityAnchors = priorityGroupAnchorIds_(plan);
     const priorityStops = plan.priorityIds.map(id => byId.get(id)).filter(Boolean);
     const priorityOrderIds = priorityStops.length >= 2
-      ? await optimizeSubgroupOrder_(priorityStops, firstLoc,
-          lastLoc || (plan.unspecifiedIds.length && byId.has(plan.unspecifiedIds[0]) ? byId.get(plan.unspecifiedIds[0]).loc : null))
+      ? await optimizeSubgroupOrder_(priorityStops, anchorLoc_(priorityAnchors.originId), anchorLoc_(priorityAnchors.destId))
       : priorityStops.map(s => s.id);
 
-    // 不指定組：起點接在優先組排好的最後一家之後（沒有優先組就接第一站，再沒有就是公司），
-    // 終點是最後一站（有的話）。
+    const unspecifiedAnchors = unspecifiedGroupAnchorIds_(plan, priorityOrderIds);
     const unspecifiedStops = plan.unspecifiedIds.map(id => byId.get(id)).filter(Boolean);
-    const unspecifiedOriginLoc = priorityOrderIds.length && byId.has(priorityOrderIds[priorityOrderIds.length - 1])
-      ? byId.get(priorityOrderIds[priorityOrderIds.length - 1]).loc : firstLoc;
     const unspecifiedOrderIds = unspecifiedStops.length >= 2
-      ? await optimizeSubgroupOrder_(unspecifiedStops, unspecifiedOriginLoc, lastLoc)
+      ? await optimizeSubgroupOrder_(unspecifiedStops, anchorLoc_(unspecifiedAnchors.originId), anchorLoc_(unspecifiedAnchors.destId))
       : unspecifiedStops.map(s => s.id);
 
     const finalOrderIds = assembleRouteOrder_(plan, priorityOrderIds, unspecifiedOrderIds)
