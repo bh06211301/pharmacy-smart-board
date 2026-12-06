@@ -184,6 +184,18 @@
   .progress-wrap { display: flex; align-items: center; gap: var(--sr-space-4); }
   .progress-track { flex: 1; height: 6px; border-radius: var(--sr-radius-pill); background: var(--sr-bg-track); overflow: hidden; }
   .progress-fill { height: 100%; background: var(--sr-primary); }
+  /* 進度條「跑不跑得完」顏色（2026-12-07 新增）：沿用 .anchor-hint.tight/.atrisk 同一組色票，
+     跟下面 #home-finish-estimate 的提示文字顏色保持一致，不是另外發明一套配色。 */
+  .progress-fill.tight { background: var(--sr-billing-soft); }
+  .progress-fill.atrisk { background: var(--sr-danger); }
+  #home-finish-estimate.tight {
+    display: inline-block; margin-top: 2px; color: var(--sr-ink); background: var(--sr-billing-tint);
+    border: 1px solid var(--sr-billing-soft); border-radius: var(--sr-radius-md); padding: 1px 8px;
+  }
+  #home-finish-estimate.atrisk {
+    display: inline-block; margin-top: 2px; color: var(--sr-danger); background: var(--sr-danger-tint);
+    border: 1px solid var(--sr-danger); border-radius: var(--sr-radius-md); padding: 1px 8px; font-weight: var(--sr-weight-bold);
+  }
   .center-note { text-align: center; color: var(--sr-ink-2); font-size: var(--sr-text-sm); padding: var(--sr-space-6); }
   .summary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sr-space-4); }
   .summary-cell { border: 1px solid var(--sr-line-soft); border-radius: var(--sr-radius-md); padding: var(--sr-space-5); text-align: center; }
@@ -888,17 +900,17 @@ function fv2SetWorkEndTime_(value) {
 // - 任何一列缺 arrival 或 stayMin，導致沒辦法往下反推時：整體標記 dataIncomplete=true，
 //   不生出一個看起來煞有介事但其實瞎猜的數字——呼叫端看到 dataIncomplete 就不要顯示任何新提示，
 //   跟「沒有錨點」時的沉默行為一致。
-function fv2AnchorBudget_(rows, nowMin, departMin, workEndMin) {
-  const isAnchor = r => TODAY_PLAN_ANCHOR_SOURCES_.indexOf(r.source) >= 0;
+// 共用核心（2026-12-07 抽出）：從「現在／出發時間」往後走過所有未完成列，算出走到最後一列
+// 的時間（＝預估收工）。原本只寫在 fv2AnchorBudget_ 裡面，首頁進度條的「跑不跑得完」提示
+// （不管今天有沒有設錨點都要算）需要同一套「現在比計畫晚就自動順延」投影邏輯，不能各自重新
+// 反推一次——所以把 baseline／逐列累加這段抽成共用函式，fv2AnchorBudget_ 改成呼叫它，行為
+// 完全不變（見上面 2026-11-27／2026-11-28 的設計說明，邏輯本身沒有改動，只是搬位置）。
+// onPendingRow(row, cost) 是選填的逐列 callback，給 fv2AnchorBudget_ 用來累加
+// anchorReserveMin／nextCost；不需要的呼叫端（例如進度條）可以不傳。
+function fv2WalkRemaining_(rows, nowMin, departMin, onPendingRow) {
   const isDone = r => TODAY_PLAN_DONE_STATUSES_.indexOf(r.status) >= 0;
-  const hasAnchor = rows.some(isAnchor);
-  if (!hasAnchor) return { hasAnchor: false, dataIncomplete: false };
-
   const firstPendingIdx = rows.findIndex(r => !isDone(r));
-  if (firstPendingIdx < 0) {
-    // 全部站都處理完了，沒有「下一家」可判斷，但仍回傳 hasAnchor 讓呼叫端知道今天本來有錨點
-    return { hasAnchor: true, dataIncomplete: false, allDone: true, finishMin: null, slackMin: null, timeLeftMin: null, anchorReserveMin: 0, freeMin: null };
-  }
+  if (firstPendingIdx < 0) return { dataIncomplete: false, allDone: true, baseline: null, finishMin: null };
 
   let baselineMin = null;
   if (firstPendingIdx === 0) {
@@ -909,15 +921,10 @@ function fv2AnchorBudget_(rows, nowMin, departMin, workEndMin) {
     const prevStay = fv2NumOrNull_(prev.stayMin);
     baselineMin = (prevArrival !== null && prevStay !== null) ? prevArrival + prevStay : null;
   }
-  if (baselineMin === null) return { hasAnchor: true, dataIncomplete: true };
+  if (baselineMin === null) return { dataIncomplete: true, allDone: false, baseline: null, finishMin: null };
 
   const baseline = Math.max(nowMin, baselineMin);
   let cum = baseline;
-  let anchorReserveMin = 0;
-  let nextCost = null; // 第一個未完成列（＝下一家）自己的 cost，原封不動暴露出去給
-                        // fv2AnchorSuggestion_ 用，不要在那邊用 arrival-baseline 重新瞎猜一次
-                        // ——baseline 可能因為「現在時間比計畫晚」被墊高，這裡的 legMin 是用原始
-                        // 計畫值反推的固定值，兩個不是同一件事，混用會在跑得比計畫慢時把成本算少。
   for (let i = firstPendingIdx; i < rows.length; i++) {
     const row = rows[i];
     if (isDone(row)) continue; // 清單允許跳著完成（例如先跳過一站，之後又回頭補記），逐列檢查狀態
@@ -931,18 +938,86 @@ function fv2AnchorBudget_(rows, nowMin, departMin, workEndMin) {
       const prevStay = fv2NumOrNull_(rows[i - 1].stayMin);
       legMin = (arrival !== null && prevArrival !== null && prevStay !== null) ? arrival - prevArrival - prevStay : null;
     }
-    if (legMin === null || stay === null) return { hasAnchor: true, dataIncomplete: true };
+    if (legMin === null || stay === null) return { dataIncomplete: true, allDone: false, baseline: null, finishMin: null };
     const cost = legMin + stay;
-    if (nextCost === null) nextCost = cost;
     cum += cost;
-    if (isAnchor(row)) anchorReserveMin += cost;
+    if (onPendingRow) onPendingRow(row, cost);
   }
+  return { dataIncomplete: false, allDone: false, baseline, finishMin: cum };
+}
 
-  const finishMin = cum;
+function fv2AnchorBudget_(rows, nowMin, departMin, workEndMin) {
+  const isAnchor = r => TODAY_PLAN_ANCHOR_SOURCES_.indexOf(r.source) >= 0;
+  const hasAnchor = rows.some(isAnchor);
+  if (!hasAnchor) return { hasAnchor: false, dataIncomplete: false };
+
+  let anchorReserveMin = 0;
+  let nextCost = null; // 第一個未完成列（＝下一家）自己的 cost，原封不動暴露出去給
+                        // fv2AnchorSuggestion_ 用，不要在那邊用 arrival-baseline 重新瞎猜一次
+                        // ——baseline 可能因為「現在時間比計畫晚」被墊高，這裡的 legMin 是用原始
+                        // 計畫值反推的固定值，兩個不是同一件事，混用會在跑得比計畫慢時把成本算少。
+  const proj = fv2WalkRemaining_(rows, nowMin, departMin, (row, cost) => {
+    if (nextCost === null) nextCost = cost;
+    if (isAnchor(row)) anchorReserveMin += cost;
+  });
+  if (proj.allDone) {
+    // 全部站都處理完了，沒有「下一家」可判斷，但仍回傳 hasAnchor 讓呼叫端知道今天本來有錨點
+    return { hasAnchor: true, dataIncomplete: false, allDone: true, finishMin: null, slackMin: null, timeLeftMin: null, anchorReserveMin: 0, freeMin: null };
+  }
+  if (proj.dataIncomplete) return { hasAnchor: true, dataIncomplete: true };
+
+  const finishMin = proj.finishMin;
   const slackMin = workEndMin - finishMin; // 只保留供參考/顯示，不用於任何判斷（見上方 2026-11-28 說明）
-  const timeLeftMin = workEndMin - baseline; // 判斷用的餘裕：從「現在」算到工作結束，不是從「跑完全部列」算
+  const timeLeftMin = workEndMin - proj.baseline; // 判斷用的餘裕：從「現在」算到工作結束，不是從「跑完全部列」算
   const freeMin = timeLeftMin - anchorReserveMin; // 扣掉錨點的最低需求後，真正可以自由拿去繞一般店的時間
-  return { hasAnchor: true, dataIncomplete: false, allDone: false, baseline, finishMin, slackMin, timeLeftMin, anchorReserveMin, freeMin, nextCost };
+  return { hasAnchor: true, dataIncomplete: false, allDone: false, baseline: proj.baseline, finishMin, slackMin, timeLeftMin, anchorReserveMin, freeMin, nextCost };
+}
+
+// ============================================================
+// 首頁進度條「跑不跑得完」(2026-12-07 新增)。跟上面的錨點提示不同：這裡不管今天有沒有設錨點
+// 都要算，單純回答「照現在的進度，收工時間會不會爆」，給首頁進度條變色＋白話提示用。
+// 門檻集中寫成常數方便之後調整：
+// - slackMin（工作結束時間－預估收工時間）>= FV2_ETA_SLACK_WARN_MIN_：維持原本進度條顏色。
+// - 介於兩個門檻之間：橘色提示（沿用 anchor-hint.tight 同一組 billing 色票）。
+// - slackMin <= FV2_ETA_SLACK_DANGER_MIN_（已經明顯超時）：紅色提示（沿用 anchor-hint.atrisk
+//   同一組 danger 色票）。
+// ============================================================
+const FV2_ETA_SLACK_WARN_MIN_ = 15;
+const FV2_ETA_SLACK_DANGER_MIN_ = -30;
+
+// 純函式：slackMin → 'atrisk' | 'tight' | null（null＝維持原本顏色，不特別提示）。
+function fv2EtaLevel_(slackMin) {
+  if (slackMin === null || slackMin === undefined) return null;
+  if (slackMin <= FV2_ETA_SLACK_DANGER_MIN_) return 'atrisk';
+  if (slackMin < FV2_ETA_SLACK_WARN_MIN_) return 'tight';
+  return null;
+}
+
+// 純函式：算進度條的「已處理／總數／百分比」跟「跑不跑得完」。已處理＝完成＋跳過（已到但
+// 還沒存檔的站不算），跟錨點提示用同一份 TODAY_PLAN_DONE_STATUSES_ 口徑。還沒有路線資料
+// （dataIncomplete）或今天已經全部跑完（allDone）時，level 回 null，呼叫端不特別上色/提示。
+function fv2HomeProgress_(rows, nowMin, departMin, workEndMin) {
+  const total = rows.length;
+  const doneCount = rows.filter(r => TODAY_PLAN_DONE_STATUSES_.indexOf(r.status) >= 0).length;
+  const skippedCount = rows.filter(r => r.status === '跳過').length;
+  const pct = total ? Math.round(doneCount / total * 100) : 0;
+  const proj = fv2WalkRemaining_(rows, nowMin, departMin);
+  if (proj.dataIncomplete || proj.allDone) {
+    return { total, doneCount, skippedCount, pct, finishMin: null, slackMin: null, level: null };
+  }
+  const finishMin = proj.finishMin;
+  const slackMin = workEndMin - finishMin;
+  return { total, doneCount, skippedCount, pct, finishMin, slackMin, level: fv2EtaLevel_(slackMin) };
+}
+
+// 純函式：level/finishMin/workEndMin → 要顯示的白話提示文字。level 為 null 時不顯示（回空字串）。
+function fv2EtaMessage_(level, finishMin, workEndMin) {
+  if (!level) return '';
+  const hhmm = minutesToHHMM_(finishMin);
+  const overMin = Math.round(finishMin - workEndMin);
+  if (level === 'atrisk') return `預估 ${hhmm} 收工，超過 ${Math.max(overMin, 0)} 分鐘，預估明顯超時，建議大幅減少站數`;
+  if (overMin > 0) return `預估 ${hhmm} 收工，超過 ${overMin} 分鐘，考慮減少站數`;
+  return `預估 ${hhmm} 收工，只剩 ${-overMin} 分鐘餘裕，考慮減少站數`;
 }
 
 // 第二步：給「下一家」這一列，配合 fv2AnchorBudget_() 算出的結果，決定要顯示哪種提示。
@@ -1391,16 +1466,7 @@ function fv2RenderHome() {
   document.getElementById('home-sync-pill').className = 'pill synced';
 
   const rows = FV2.todayRows;
-  const doneCount = rows.filter(r => r.status === '完成').length;
-  document.getElementById('home-progress-text').textContent = `${doneCount} / ${rows.length} 站完成`;
-  document.getElementById('home-progress-fill').style.width = rows.length ? `${Math.round(doneCount / rows.length * 100)}%` : '0%';
-
-  const finishRow = rows.length ? rows[rows.length - 1] : null;
-  const finishMin = finishRow && finishRow.arrival ? (() => {
-    const m = String(finishRow.arrival).match(/^(\d{1,2}):(\d{2})$/);
-    return m ? parseInt(m[1]) * 60 + parseInt(m[2]) + (parseInt(finishRow.stayMin) || 0) : null;
-  })() : null;
-  document.getElementById('home-finish-estimate').textContent = finishMin !== null ? `預估收工 ${minutesToHHMM_(finishMin)}` : '預估收工 —（還沒算路線）';
+  fv2RenderProgress_(rows);
 
   // 2026-11-18 下一站規則改版（使用者核准）：
   // 1. 有狀態是「已到」的店（正在拜訪中），優先顯示那一家
@@ -1471,6 +1537,33 @@ function fv2RenderRemovedToday_() {
   }).join('');
 }
 
+// 首頁進度條＋「跑不跑得完」提示：套用 fv2HomeProgress_/fv2EtaMessage_ 的計算結果到
+// #home-progress-text／#home-progress-fill／#home-finish-estimate。work-end-input 改工作結束
+// 時間時也要重算（跟下面 fv2RenderAnchorHint_ 一樣抽成獨立函式，兩邊都要觸發，不是只有
+// fv2RenderHome() 整頁重畫時才算）。
+function fv2RenderProgress_(rows) {
+  const workEndMin = fv2HHMMToMin_(fv2GetWorkEndTime_());
+  const nowMin = (() => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); })();
+  const prog = fv2HomeProgress_(rows, nowMin, FV2.savedDepartMin, workEndMin);
+  document.getElementById('home-progress-text').textContent =
+    `${prog.doneCount} / ${prog.total} 站已處理` + (prog.skippedCount > 0 ? `（其中 ${prog.skippedCount} 站跳過）` : '');
+  const fillEl = document.getElementById('home-progress-fill');
+  fillEl.style.width = `${prog.pct}%`;
+  fillEl.classList.remove('tight', 'atrisk');
+  if (prog.level) fillEl.classList.add(prog.level);
+
+  const estEl = document.getElementById('home-finish-estimate');
+  estEl.classList.remove('tight', 'atrisk');
+  if (prog.level) {
+    estEl.classList.add(prog.level);
+    estEl.textContent = fv2EtaMessage_(prog.level, prog.finishMin, workEndMin);
+  } else if (prog.finishMin !== null) {
+    estEl.textContent = `預估收工 ${minutesToHHMM_(prog.finishMin)}`;
+  } else {
+    estEl.textContent = '預估收工 —（還沒算路線）';
+  }
+}
+
 // 錨點時間餘裕提示：套用 fv2AnchorBudget_/fv2AnchorSuggestion_ 的計算結果到 #home-anchor-hint。
 // 沒有錨點、資料不完整、下一家本身是錨點、或今天已經跑完，都不顯示任何東西（清空）——
 // 提示只是建議，不擋任何操作，純畫面顯示，不會寫入任何資料。
@@ -1495,6 +1588,7 @@ document.getElementById('work-end-input').value = fv2GetWorkEndTime_();
 document.getElementById('work-end-input').addEventListener('change', (e) => {
   if (!/^\d{1,2}:\d{2}$/.test(e.target.value || '')) return;
   fv2SetWorkEndTime_(e.target.value);
+  fv2RenderProgress_(FV2.todayRows);
   fv2RenderAnchorHint_(FV2.todayRows, fv2FindNextRow_(FV2.todayRows));
 });
 // 展開單一站點明細（點第一次才算，之後只是切換顯示/隱藏，不用重複算）
