@@ -13,6 +13,11 @@ function reverseTodayListRows_(rows) {
 
 function reverseRouteOrderDisabledReason_(rows, orderMode_, hasRouteData) {
   if (!rows || rows.length < 2) return '清單少於 2 站，不需要反轉順序';
+  // 2026-12-06（期望順序標記，見 tools/test-route-preference.mjs）：有「第一站／最後一站」
+  // 標記時擋住反轉，不等算過路線才檢查。
+  if (rows.some(r => r.routePref === 'first' || r.routePref === 'last')) {
+    return '有「第一站」或「最後一站」標記，無法反轉順序';
+  }
   if (orderMode_ === 'unordered' || !hasRouteData) return '尚未計算路線，請先按「計算路線」';
   if (rows.some(r => TODAY_LIST_IN_PROGRESS_STATUSES_.indexOf(r.status) >= 0)) {
     return '已有站點進行中（已到／完成／跳過），無法反轉順序';
@@ -74,6 +79,11 @@ function row(id, status) {
     reverseRouteOrderDisabledReason_([row('A'), row('B'), row('C')], 'route', true), null);
   assertEqual('orderMode=manual、2 站以上、全部待去：可以反轉',
     reverseRouteOrderDisabledReason_([row('A'), row('B')], 'manual', true), null);
+
+  // 2026-12-06：有「第一站／最後一站」標記時擋住反轉（完整案例見 tools/test-route-preference.mjs，
+  // 這裡只補一筆確認「完全沒有這個新欄位時行為不變」的回歸測試）。
+  assertEqual('row() 沒有 routePref 欄位（舊呼叫端）：行為跟改動前一樣',
+    reverseRouteOrderDisabledReason_([row('A'), row('B')], 'route', true), null);
 }
 
 // ============================================================
