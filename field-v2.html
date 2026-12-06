@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>field-v2 外勤模式（測試中）</title>
 <link rel="stylesheet" href="design-tokens.css">
 <style>
@@ -10,7 +10,7 @@
   #dev-switch {
     position: sticky; top: 0; z-index: 100;
     display: flex; flex-wrap: wrap; gap: 4px;
-    background: #222; padding: 8px; font-size: 11px;
+    background: #222; padding: calc(8px + env(safe-area-inset-top, 0px)) 8px 8px; font-size: 11px;
   }
   #dev-switch button {
     font-size: 11px; padding: 4px 8px; border-radius: var(--sr-radius-sm);
@@ -21,13 +21,20 @@
   #fv2-test-banner {
     display: none;
     text-align: center; font-size: 12px; font-weight: 700;
-    padding: 6px 10px; background: #ffb400; color: #1a1a1a;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px; background: #ffb400; color: #1a1a1a;
   }
   /* 正式模式角落小標示——跟測試模式的大橫幅刻意反差明顯（一個佔滿版面寬度顯眼示警，一個
-     只是角落小提示），避免兩種狀態在畫面上看起來差不多顯眼，造成分不清現在是哪個模式。 */
+     只是角落小提示），避免兩種狀態在畫面上看起來差不多顯眼，造成分不清現在是哪個模式。
+     2026-12-06：原本 position:fixed 貼在畫面右上角，在有凹槕/動態島的 iPhone 上會被切到，
+     改成放進頁面最上方的內容流（跟測試橫幅同一層，兩者互斥顯示），只保留文字置右的視覺效果。 */
   #fv2-prod-badge {
     display: none;
-    position: fixed; top: 6px; right: 8px; z-index: 100;
+    text-align: right;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) var(--sr-space-6) 2px;
+    background: var(--sr-bg-subtle);
+  }
+  #fv2-prod-badge span {
+    display: inline-block;
     font-size: 10px; font-weight: 700; letter-spacing: .02em;
     padding: 2px 8px; border-radius: var(--sr-radius-pill);
     background: var(--sr-ink); color: #fff; opacity: .55;
@@ -35,7 +42,7 @@
 
   body { background: var(--sr-bg-subtle); }
   .phone {
-    max-width: 390px; margin: 0 auto; background: var(--sr-bg); min-height: 100vh;
+    max-width: 390px; margin: 0 auto; background: var(--sr-bg); min-height: 100vh; min-height: 100dvh;
     display: flex; flex-direction: column;
   }
   .screen { display: none; flex-direction: column; flex: 1; }
@@ -96,7 +103,9 @@
   .btn.danger-outline { border-color: var(--sr-danger); color: var(--sr-danger); }
   .btn-row { display: flex; gap: var(--sr-space-4); }
   .btn-row > .btn { flex: 1; }
-  .bottombar { padding: var(--sr-space-6); border-top: 1px solid var(--sr-line-soft); display: flex; flex-direction: column; gap: var(--sr-space-4); }
+  /* 底部安全區＋保守預留：iOS Safari 底部浮動網址列不一定完全反映在 safe-area-inset-bottom
+     裡，多留 8px 緩衝，避免分頁按鈕文字被壓在下面（真機實測以使用者回報為準）。 */
+  .bottombar { padding: var(--sr-space-6) var(--sr-space-6) calc(var(--sr-space-6) + env(safe-area-inset-bottom, 0px) + 8px); border-top: 1px solid var(--sr-line-soft); display: flex; flex-direction: column; gap: var(--sr-space-4); }
 
   .stop-list { display: flex; flex-direction: column; gap: var(--sr-space-3); }
   .stop-row {
@@ -193,7 +202,8 @@
   .sheet-backdrop.open { display: flex; }
   .sheet {
     width: 100%; max-width: 390px; background: var(--sr-bg); border-radius: var(--sr-radius-xl) var(--sr-radius-xl) 0 0;
-    padding: var(--sr-space-7); display: flex; flex-direction: column; gap: var(--sr-space-5);
+    padding: var(--sr-space-7) var(--sr-space-7) calc(var(--sr-space-7) + env(safe-area-inset-bottom, 0px));
+    display: flex; flex-direction: column; gap: var(--sr-space-5);
   }
   .inline-link { color: var(--sr-primary); font-size: var(--sr-text-sm); background: none; border: none; cursor: pointer; padding: 0; }
 </style>
@@ -201,7 +211,7 @@
 <body>
 
 <div id="fv2-test-banner">⚠️ 測試模式：寫入會寫到 _TEST 分頁，不是正式資料</div>
-<div id="fv2-prod-badge">正式</div>
+<div id="fv2-prod-badge"><span>正式</span></div>
 <div id="dev-switch"></div>
 
 <div class="phone">
@@ -734,7 +744,7 @@ function fv2ToastUndo_(msg, onUndo) {
   if (!el) {
     el = document.createElement('div');
     el.id = 'fv2-toast-undo';
-    el.style.cssText = 'position:fixed;left:50%;bottom:140px;transform:translateX(-50%);max-width:340px;' +
+    el.style.cssText = 'position:fixed;left:50%;bottom:calc(140px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%);max-width:340px;' +
       'padding:10px 16px;border-radius:8px;font-size:14px;z-index:999;display:flex;align-items:center;gap:14px;' +
       'box-shadow:0 4px 12px rgba(0,0,0,.2);transition:opacity .2s;background:var(--sr-ink);color:#fff;';
     el.innerHTML = '<span></span><button type="button" style="background:none;border:none;color:inherit;' +
@@ -758,7 +768,7 @@ function fv2Toast_(msg, isError) {
   if (!el) {
     el = document.createElement('div');
     el.id = 'fv2-toast';
-    el.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);max-width:340px;' +
+    el.style.cssText = 'position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%);max-width:340px;' +
       'padding:10px 16px;border-radius:8px;font-size:14px;z-index:999;text-align:center;' +
       'box-shadow:0 4px 12px rgba(0,0,0,.2);transition:opacity .2s;';
     document.body.appendChild(el);
