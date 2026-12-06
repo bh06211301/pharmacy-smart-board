@@ -40,6 +40,7 @@ import {
 } from './funnel-undo-logic.js';
 import { runFunnelCreateCustomer_ } from './funnel-create-customer-logic.js';
 import { runFieldCreateCustomer_ } from './field-create-customer-logic.js';
+import { buildDepartureBrief_ } from './departure-brief-logic.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_MODEL_PRO = 'gemini-3.5-flash-lite';
@@ -338,6 +339,13 @@ async function routeRequest_(request, env, ctx, path) {
       }
       if (path === '/api/today-plan' && request.method === 'POST') {
         return await handleSaveTodayPlan(request, env);
+      }
+
+      // ★ CarPlay 出發清單（2026-12-07）：iPhone 捷徑連上 CarPlay 時呼叫，純讀取。
+      // ?date=YYYY-MM-DD 可省略（預設台北今天）；?format=text 直接回純文字給捷徑顯示通知／Siri 唸。
+      // 受保護路由（X-Access-Key），不在白名單，捷徑的「取得 URL 內容」要加這個標頭。
+      if (path === '/api/departure-brief' && request.method === 'GET') {
+        return await handleDepartureBrief(request, env, ctx);
       }
 
       // ★ field-v2 階段1：外勤模式單站狀態更新（只改一列，不是整天覆蓋）
@@ -3492,6 +3500,39 @@ async function handleGetTodayPlan(request, env, ctx) {
     .filter(r => r.date === date && r.status !== '移除')
     .sort((a, b) => (parseInt(a.seq) || 0) - (parseInt(b.seq) || 0));
   return json({ ok: true, date, rows, cachedAt: cacheMetaCachedAt_(cacheMeta) });
+}
+
+// CarPlay 出發清單（2026-12-07）：今日行程＋待追蹤＋店家規則 → 一段給通知/Siri 的短文字。
+// 純讀取，三張表都走既有 fetchGvizRows 的 SWR 快取，不寫 KV、不碰 GAS。邏輯在
+// departure-brief-logic.js（純函式，有 tools/test-departure-brief.mjs）。
+async function handleDepartureBrief(request, env, ctx) {
+  const url = new URL(request.url);
+  const date = url.searchParams.get('date') || todayIsoTaipei_();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'date 格式要 YYYY-MM-DD' }, 400);
+  const cacheMeta = { oldest: Infinity };
+  const [planRows, followupRows, ruleRows] = await Promise.all([
+    fetchTodayPlanRows_(env, ctx, cacheMeta),
+    env.SHEET_PLANNER ? fetchGvizRows(env.SHEET_PLANNER, '待追蹤', env, ctx, cacheMeta) : Promise.resolve([]),
+    env.SHEET_PLANNER ? fetchGvizRows(env.SHEET_PLANNER, '店家規則', env, ctx, cacheMeta) : Promise.resolve([]),
+  ]);
+  const rows = planRows.map(todayPlanRowToObj_)
+    .filter(r => r.date === date && r.status !== '移除')
+    .sort((a, b) => (parseInt(a.seq) || 0) - (parseInt(b.seq) || 0));
+  const storeIds = new Set(rows.map(r => r.storeId).filter(Boolean));
+  const followups = followupRows
+    .filter(f => storeIds.has(f.get('店家代號')) && (f.get('狀態') || '未完成') === '未完成')
+    .map(f => ({ storeId: f.get('店家代號'), item: f.get('事項') || '', deadlineType: f.get('期限類型') || '', deadline: f.get('期限') || '' }));
+  const planDate = new Date(date);
+  const rules = {};
+  storeIds.forEach(id => {
+    const r = evalRuleStatus(ruleRows, id, planDate);
+    if (r.status !== '可以去' && r.rules.length) rules[id] = r;
+  });
+  const brief = buildDepartureBrief_({ date, rows, followups, rules });
+  if (url.searchParams.get('format') === 'text') {
+    return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
+  }
+  return json({ ok: true, ...brief, cachedAt: cacheMetaCachedAt_(cacheMeta) });
 }
 
 // POST 轉送 GAS 的 saveTodayPlan action（token 由 Worker 代填，前端永遠不會看到密鑰）。
