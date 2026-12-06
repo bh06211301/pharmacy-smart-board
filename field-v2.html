@@ -104,8 +104,19 @@
   .btn-row { display: flex; gap: var(--sr-space-4); }
   .btn-row > .btn { flex: 1; }
   /* 底部安全區＋保守預留：iOS Safari 底部浮動網址列不一定完全反映在 safe-area-inset-bottom
-     裡，多留 8px 緩衝，避免分頁按鈕文字被壓在下面（真機實測以使用者回報為準）。 */
-  .bottombar { padding: var(--sr-space-6) var(--sr-space-6) calc(var(--sr-space-6) + env(safe-area-inset-bottom, 0px) + 8px); border-top: 1px solid var(--sr-line-soft); display: flex; flex-direction: column; gap: var(--sr-space-4); }
+     裡，多留 8px 緩衝，避免分頁按鈕文字被壓在下面（真機實測以使用者回報為準）。
+     2026-12-07：改 sticky bottom:0，不是 fixed——因為目前 .phone 是 min-height（內容長時
+     整頁捲動，不是只捲 .body-scroll 內部），sticky 相對「最近的捲動祖先」定位，這裡那個祖
+     先其實是整個文件／視窗，效果等同釘在畫面底部，但完全不用動 .phone 的 min-height／flex
+     架構。background 用跟 .phone／.card 同一個 token，蓋住底下捲走的內容；不特別設
+     z-index／設很低的 10，只求明顯低於 dev-switch／正式徽章(100)、店端效期掃碼覆蓋層(200)、
+     toast(999)，不會蓋過任何彈出層；不同畫面的 .bottombar 彼此互斥（一次只有一個 .screen
+     是 active），不會跟別的畫面的 .bottombar 或 sheet 同時出現搶疊層。 */
+  .bottombar {
+    position: sticky; bottom: 0; z-index: 10; background: var(--sr-bg);
+    padding: var(--sr-space-6) var(--sr-space-6) calc(var(--sr-space-6) + env(safe-area-inset-bottom, 0px) + 8px);
+    border-top: 1px solid var(--sr-line-soft); display: flex; flex-direction: column; gap: var(--sr-space-4);
+  }
 
   .stop-list { display: flex; flex-direction: column; gap: var(--sr-space-3); }
   .stop-row {
