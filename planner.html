@@ -296,6 +296,14 @@
   .tl-remove { border: none; background: none; cursor: pointer; font-size: var(--sr-text-sm); color: var(--sr-ink-3); flex-shrink: 0; }
   .tl-remove:hover { color: var(--sr-danger); }
 
+  .tl-route-pref { display: flex; gap: var(--sr-space-3); margin-top: var(--sr-space-3); }
+  .tl-pref-btn {
+    font-size: var(--sr-text-2xs); border: 1px solid var(--sr-line); border-radius: var(--sr-radius-sm);
+    padding: 2px 6px; cursor: pointer; background: var(--sr-bg); color: var(--sr-ink-2); font-family: var(--sr-font);
+  }
+  .tl-pref-btn.active { border-color: var(--sr-primary); color: var(--sr-primary); font-weight: var(--sr-weight-bold); }
+  .tl-pref-warning { margin-top: var(--sr-space-3); font-size: var(--sr-text-2xs); color: var(--sr-danger); font-weight: var(--sr-weight-bold); }
+
   .tl-purposes { display: flex; flex-wrap: wrap; gap: var(--sr-space-3); margin-top: var(--sr-space-3); }
   .tl-purpose-chip {
     display: inline-flex; align-items: center; gap: 3px; font-size: var(--sr-text-2xs);
@@ -704,6 +712,8 @@ document.body.addEventListener('click', (e) => {
     toggleAnchorVisitType(id, t.dataset.type); // 跟 toggleCol2 一樣是離散點擊，不用 withBusy 停用/改字
   } else if (action === 'remove-today') {
     withBusy(t, '移除中…', () => removeTodayListRow_(id));
+  } else if (action === 'set-route-pref') {
+    setRoutePreferenceClicked_(id, t.dataset.pref || null);
   } else if (action === 'manual-order-keep') {
     closeManualOrderModal_();
     clearTimeout(tlManualRecalcTimer_); // 避免跟剛好還在跑的拖曳 debounce 重複打一次 API
@@ -1942,6 +1952,7 @@ async function buildTodayListRow_(id) {
     manualStayMin: null,
     autoTask: '', ruleStatus: null,
     arrival: null, locateMethod: null,
+    routePref: null, // 第一站／優先／最後一站／不指定（null），見「今日清單：期望順序標記」
   };
   await refreshTodayListRowMeta_(row);
   return row;
@@ -1985,9 +1996,37 @@ async function syncTodayListImpl_() {
   for (const row of todayList) {
     if (!seen.has(row.id)) await refreshTodayListRowMeta_(row); // 新列剛 build 過，不用重算一次
   }
+  applyStoredRoutePrefs_(); // 還原期望順序標記（localStorage，見下方「期望順序標記存檔」）
 
   invalidateRouteIfStopsChanged_();
   recomputeTodayListTimes_();
+}
+
+// ══════════════════════════════
+// 期望順序標記存檔：目前只存 localStorage（key 含日期），不是「今日行程」表的欄位——
+// 加欄位要先問過使用者（CLAUDE.md「新增寫入目標先問」規則），這次先用不碰試算表的方式做。
+// 代價：只在同一台裝置/瀏覽器有效，換裝置或外勤模式（field-v2）看不到這個標記。
+// ══════════════════════════════
+function routePrefStorageKey_(dateKey) { return `routePref:${dateKey}`; }
+function loadRoutePrefs_(dateKey) {
+  try {
+    const raw = localStorage.getItem(routePrefStorageKey_(dateKey));
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) { return {}; }
+}
+function saveRoutePrefs_(dateKey, map) {
+  try { localStorage.setItem(routePrefStorageKey_(dateKey), JSON.stringify(map)); } catch (e) {}
+}
+// 還原：只補目前還是 null 的列，不覆蓋這次畫面已經設定過的值（例如剛 setRoutePreferenceClicked_
+// 還沒等到下一次 syncTodayList_ 跑過）。
+function applyStoredRoutePrefs_() {
+  const stored = loadRoutePrefs_(getPlanDate());
+  todayList.forEach(row => { if (!row.routePref && stored[row.id]) row.routePref = stored[row.id]; });
+}
+function persistRoutePrefsFromTodayList_() {
+  const map = {};
+  todayList.forEach(r => { if (r.routePref) map[r.id] = r.routePref; });
+  saveRoutePrefs_(getPlanDate(), map);
 }
 
 function todayListBillingTotal_() {
@@ -2036,7 +2075,13 @@ function ruleConflictHtml_(row) {
   return '';
 }
 
-function todayListRowHtml_(row, index) {
+const ROUTE_PREF_OPTIONS_ = [
+  { value: null, label: '不指定' },
+  { value: 'first', label: '第一站' },
+  { value: 'priority', label: '優先' },
+  { value: 'last', label: '最後一站' },
+];
+function todayListRowHtml_(row, index, prefWarning) {
   const seqLabel = orderMode === 'unordered' ? String(index + 1) : `#${index + 1}`;
   const arrivalText = row.arrival ? fmtMin(row.arrival) : (orderMode === 'unordered' ? '未排序' : '—');
   const stayMin = effectiveStayMin_(row);
@@ -2048,6 +2093,10 @@ function todayListRowHtml_(row, index) {
       <span class="tl-tags">${row.typeTags.map(t => `<span class="tl-tag">${escapeHtml(t)}</span>`).join('')}</span>
       <button class="tl-remove" data-action="remove-today" data-id="${escapeHtml(row.id)}" title="移除（同步取消①②欄勾選）">✕</button>
     </div>
+    <div class="tl-route-pref">
+      ${ROUTE_PREF_OPTIONS_.map(opt => `<button type="button" class="tl-pref-btn${row.routePref === opt.value ? ' active' : ''}" data-action="set-route-pref" data-id="${escapeHtml(row.id)}" data-pref="${opt.value || ''}">${opt.label}</button>`).join('')}
+    </div>
+    ${prefWarning ? `<div class="tl-pref-warning">⚠ ${escapeHtml(prefWarning)}</div>` : ''}
     <div class="tl-purposes">
       ${VISIT_PURPOSES.map(p => `<label class="tl-purpose-chip${row.purposes.includes(p.key) ? ' checked' : ''}">
         <input type="checkbox" data-action="toggle-tl-purpose" data-id="${escapeHtml(row.id)}" data-purpose="${escapeHtml(p.key)}" ${row.purposes.includes(p.key) ? 'checked' : ''}>${escapeHtml(p.key)}
@@ -2075,7 +2124,10 @@ function renderTodayList_() {
   updateReverseRouteButtonState_();
   if (root) {
     if (!todayList.length) root.innerHTML = '<div class="empty-hint">在第①②欄選好店家後，這裡會立即出現清單</div>';
-    else root.innerHTML = todayList.map((row, i) => todayListRowHtml_(row, i)).join('');
+    else {
+      const prefWarnings = routeOrderPreferenceWarnings_(todayList);
+      root.innerHTML = todayList.map((row, i) => todayListRowHtml_(row, i, prefWarnings[row.id])).join('');
+    }
   }
   // 2026-11-06：單一存檔觸發點——所有會改到今日清單內容的路徑最終都會呼叫 renderTodayList_()，
   // 不用在每個改動的地方各自補一次「存檔」呼叫、容易漏掉。唯一要排除的是「剛從伺服器讀進來、
@@ -2636,6 +2688,14 @@ function setTodayStayMin_(id, val) {
   row.manualStayMin = isNaN(n) || n <= 0 ? null : n;
   recomputeTodayListTimes_();
 }
+// 期望順序標記按鈕的點擊入口（見「今日清單：期望順序標記」區塊的 setRoutePreference_ 純函式）。
+function setRoutePreferenceClicked_(id, pref) {
+  const { rows, demoted } = setRoutePreference_(todayList, id, pref);
+  todayList = rows;
+  persistRoutePrefsFromTodayList_();
+  renderTodayList_();
+  if (demoted) toast(`「${demoted.name}」已改回不指定（${demoted.from === 'first' ? '第一站' : '最後一站'}只能有一家）`);
+}
 // 2026-11-19 修：這兩支原本只改記憶體裡的 row 欄位，沒有呼叫任何會存檔的函式——使用者打的備註／
 // 其他文字完全沒有路徑寫進「今日行程」表，重新整理就不見了（todayListRowToPayload_ 其實有把
 // purposeNote/otherPurposeText 包進 payload，欄位本身沒問題，純粹是沒人去觸發存檔）。
@@ -2777,11 +2837,98 @@ function reverseTodayListRows_(rows) {
 // 整段擋住比只擋「已到站之後的部分」更安全，不讓系統自作主張去動已經在跑的行程。
 function reverseRouteOrderDisabledReason_(rows, orderMode_, hasRouteData) {
   if (!rows || rows.length < 2) return '清單少於 2 站，不需要反轉順序';
+  // 2026-12-06：有「第一站／最後一站」標記時，反轉會把這兩個固定位置的意思弄反（第一站變
+  // 最後一站），比「已到/完成/跳過」更早擋，不等算過路線才檢查。
+  if (rows.some(r => r.routePref === 'first' || r.routePref === 'last')) {
+    return '有「第一站」或「最後一站」標記，無法反轉順序';
+  }
   if (orderMode_ === 'unordered' || !hasRouteData) return '尚未計算路線，請先按「計算路線」';
   if (rows.some(r => TODAY_LIST_IN_PROGRESS_STATUSES_.indexOf(r.status) >= 0)) {
     return '已有站點進行中（已到／完成／跳過），無法反轉順序';
   }
   return null;
+}
+
+// ══════════════════════════════
+// 今日清單：期望順序標記（第一站／優先／最後一站／不指定，2026-12-06）
+// 純邏輯函式刻意跟 DOM/網路 I/O 分開寫，方便單元測試原封不動複製貼上，見
+// tools/test-route-preference.mjs 開頭的註解——改這幾支時那份測試也要同步複製貼上。
+// ⚠ 標記目前只存在 localStorage（見 ROUTE_PREF_STORAGE_PREFIX_ 相關函式），不是「今日行程」表
+// 的欄位——跨裝置／外勤模式（field-v2）目前看不到這個標記，需要先在試算表加欄位才能做到，
+// 已在這次回報列成待核准項目，這裡先不動 worker.js／gas-backend 的寫入白名單。
+// ══════════════════════════════
+
+// 設定某一列的期望順序，處理「第一站／最後一站只能有一家」：新選一家，原本那家自動退回不指定。
+// 回傳新陣列（不改動原 rows／row 物件本身，方便測試比對），demoted＝被頂掉的那家（沒有則 null）。
+function setRoutePreference_(rows, id, pref) {
+  const idx = rows.findIndex(r => r.id === id);
+  if (idx < 0) return { rows, demoted: null };
+  let demoted = null;
+  const newRows = rows.map(r => ({ ...r }));
+  if (pref === 'first' || pref === 'last') {
+    const other = newRows.find(r => r.id !== id && r.routePref === pref);
+    if (other) { demoted = { id: other.id, name: other.name, from: pref }; other.routePref = null; }
+  }
+  newRows[idx].routePref = pref || null;
+  return { rows: newRows, demoted };
+}
+
+// 依標記分組：first/last 最多各一家（setRoutePreference_ 已保證互斥，這裡只取清單中第一個遇到
+// 的那家，不會真的發生超過一家的狀況，純邏輯上保守處理）。
+function groupByRoutePreference_(rows) {
+  let first = null, last = null;
+  const priority = [], unspecified = [];
+  rows.forEach(r => {
+    if (r.routePref === 'first' && !first) first = r;
+    else if (r.routePref === 'last' && !last) last = r;
+    else if (r.routePref === 'priority') priority.push(r);
+    else unspecified.push(r);
+  });
+  return { first, priority, unspecified, last };
+}
+
+// 有沒有任何標記——沒有標記時，計算路線要維持跟原本完全一樣的行為（單一 Routes API 呼叫、
+// optimizeWaypointOrder:true，見 calcRoute() 開頭的分支判斷）。
+function hasAnyRoutePreference_(rows) {
+  return rows.some(r => r.routePref === 'first' || r.routePref === 'priority' || r.routePref === 'last');
+}
+
+// 決定「計算路線」要怎麼排 Routes API 呼叫計畫（只回傳計畫，不實際呼叫網路，方便單元測試）。
+// 單一組只有 0~1 家店時排法只有一種，不需要打 optimize 呼叫。
+// 呼叫次數上限：優先組 optimize（最多1次）＋不指定組 optimize（最多1次）＋最後固定順序算時間
+// （1次，重用既有的 recalcManualOrderTimes_）＝最多 3 次；完全沒標記時沿用原本 1 次呼叫的路徑。
+function buildRoutePreferencePlan_(rows) {
+  const { first, priority, unspecified, last } = groupByRoutePreference_(rows);
+  return {
+    firstId: first ? first.id : null,
+    lastId: last ? last.id : null,
+    priorityIds: priority.map(r => r.id),
+    unspecifiedIds: unspecified.map(r => r.id),
+    needsOptimizeCall: { priority: priority.length >= 2, unspecified: unspecified.length >= 2 },
+  };
+}
+
+// 把「優先組排好的順序」「不指定組排好的順序」接回完整站序：起點→第一站→優先組→不指定組→
+// 最後一站→終點（priorityOrderIds/unspecifiedOrderIds 已經是排好的 id 陣列，0~1 家時就是原陣列）。
+function assembleRouteOrder_(plan, priorityOrderIds, unspecifiedOrderIds) {
+  const order = [];
+  if (plan.firstId) order.push(plan.firstId);
+  order.push(...priorityOrderIds);
+  order.push(...unspecifiedOrderIds);
+  if (plan.lastId) order.push(plan.lastId);
+  return order;
+}
+
+// 手動拖曳（或任何方式）造成目前順序違反「第一站／最後一站」標記時的警示——不自動改回順序，
+// 只回傳 {id: 警示文字} 給畫面顯示（需求6：拖曳讓第一站被拖到中間時，在該站顯示警示）。
+function routeOrderPreferenceWarnings_(rows) {
+  const warnings = {};
+  if (!rows || !rows.length) return warnings;
+  rows.forEach((r, i) => {
+    if (r.routePref === 'first' && i !== 0) warnings[r.id] = '標記為「第一站」，但目前不在第一位';
+    if (r.routePref === 'last' && i !== rows.length - 1) warnings[r.id] = '標記為「最後一站」，但目前不在最後一位';
+  });
+  return warnings;
 }
 
 function updateReverseRouteButtonState_() {
@@ -3234,6 +3381,13 @@ async function calcRoute() {
   const allStops = [...stopMap.values()];
   if (!allStops.length) { alert('第①②欄還沒有選任何店家'); return; }
 
+  // 2026-12-06：有「第一站／優先／最後一站」標記時，排法跟完全沒標記時不一樣（見
+  // calcRouteWithPreference_），整個分支出去另外處理，不動下面原本的單次 optimize 呼叫邏輯——
+  // 沒有任何標記時維持跟改動前完全相同的行為。
+  const prefById_ = new Map(todayList.map(r => [r.id, r.routePref || null]));
+  allStops.forEach(s => { s.routePref = prefById_.get(s.id) || null; });
+  if (hasAnyRoutePreference_(allStops)) { await calcRouteWithPreference_(allStops); return; }
+
   btn.disabled = true; btn.textContent = '計算中…';
   if (warnEl) warnEl.innerHTML = '';
   try {
@@ -3311,6 +3465,87 @@ async function calcRoute() {
   } finally {
     btn.disabled = false; btn.textContent = '計算路線';
   }
+}
+
+// 單一組內部依車程最短排（optimizeWaypointOrder:true，origin/destination 用傳入的錨點位置，
+// 沒有錨點時退回公司／住家地址）——跟 calcRoute() 的單次 optimize 呼叫同一套 API 用法，只是
+// intermediates 換成這一組的店。0~1 家不用打 API（排法只有一種）。
+async function optimizeSubgroupOrder_(groupStops, originLoc, destLoc) {
+  if (groupStops.length < 2) return groupStops.map(s => s.id);
+  const origin = originLoc ? { location: { latLng: { latitude: originLoc.lat, longitude: originLoc.lng } } } : { address: ORIGIN_ADDR };
+  const destination = destLoc ? { location: { latLng: { latitude: destLoc.lat, longitude: destLoc.lng } } } : { address: DEST_ADDR };
+  const intermediates = groupStops.map(s => ({ location: { latLng: { latitude: s.loc.lat, longitude: s.loc.lng } } }));
+  const routeResp = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json', 'X-Goog-Api-Key': GMAPS_KEY,
+      'X-Goog-FieldMask': 'routes.optimizedIntermediateWaypointIndex',
+    },
+    body: JSON.stringify({ origin, destination, intermediates, travelMode: 'DRIVE', optimizeWaypointOrder: true }),
+  });
+  if (!routeResp.ok) {
+    const errData = await routeResp.json().catch(() => ({}));
+    throw new Error(errData.error?.message || `HTTP ${routeResp.status}`);
+  }
+  const data = await routeResp.json();
+  const orderRaw = data.routes?.[0]?.optimizedIntermediateWaypointIndex;
+  const order = (Array.isArray(orderRaw) && orderRaw.length === groupStops.length) ? orderRaw : groupStops.map((_, i) => i);
+  return order.map(i => groupStops[i]?.id).filter(Boolean);
+}
+
+// 有「第一站／優先／最後一站」標記時的路線計算：起點→第一站→優先組(optimize)→不指定組(optimize)
+// →最後一站→終點。優先組/不指定組各自最多打 1 次 optimize 呼叫（0~1 家不用打），決定完整站序後
+// 重用既有的 recalcManualOrderTimes_()（跟手動拖曳後重算同一套）打最後 1 次 optimizeWaypointOrder:
+// false 的呼叫算真正的車程時間——這次「計算路線」最多 3 次 Routes API 呼叫（2 個 optimize + 1 個
+// 固定順序算時間），比完全沒標記時的 1 次多，是為了尊重「第一站/最後一站」這兩個固定位置的代價。
+async function calcRouteWithPreference_(allStops) {
+  const btn = document.getElementById('btn-calc-route');
+  const warnEl = document.getElementById('today-list-warnings');
+  btn.disabled = true; btn.textContent = '計算中…';
+  if (warnEl) warnEl.innerHTML = '';
+  try {
+    await loadAllPharmacies();
+    const locations = await Promise.all(allStops.map(s => resolveStoreLocation_(s.id, s.name)));
+    const stops = [];
+    allStops.forEach((s, i) => { if (locations[i].lat && locations[i].lng) stops.push({ ...s, loc: locations[i] }); });
+    if (!stops.length) throw new Error('所有站點都定位失敗，無法計算路線');
+
+    const plan = buildRoutePreferencePlan_(stops);
+    const byId = new Map(stops.map(s => [s.id, s]));
+    const firstLoc = plan.firstId && byId.has(plan.firstId) ? byId.get(plan.firstId).loc : null;
+    const lastLoc = plan.lastId && byId.has(plan.lastId) ? byId.get(plan.lastId).loc : null;
+
+    // 優先組：起點用第一站（有的話），終點方向用最後一站（有的話），不然用不指定組第一家當
+    // 方向參考（純粹是給 optimize 一個大致方向，不代表不指定組真的會從那家開始）。
+    const priorityStops = plan.priorityIds.map(id => byId.get(id)).filter(Boolean);
+    const priorityOrderIds = priorityStops.length >= 2
+      ? await optimizeSubgroupOrder_(priorityStops, firstLoc,
+          lastLoc || (plan.unspecifiedIds.length && byId.has(plan.unspecifiedIds[0]) ? byId.get(plan.unspecifiedIds[0]).loc : null))
+      : priorityStops.map(s => s.id);
+
+    // 不指定組：起點接在優先組排好的最後一家之後（沒有優先組就接第一站，再沒有就是公司），
+    // 終點是最後一站（有的話）。
+    const unspecifiedStops = plan.unspecifiedIds.map(id => byId.get(id)).filter(Boolean);
+    const unspecifiedOriginLoc = priorityOrderIds.length && byId.has(priorityOrderIds[priorityOrderIds.length - 1])
+      ? byId.get(priorityOrderIds[priorityOrderIds.length - 1]).loc : firstLoc;
+    const unspecifiedOrderIds = unspecifiedStops.length >= 2
+      ? await optimizeSubgroupOrder_(unspecifiedStops, unspecifiedOriginLoc, lastLoc)
+      : unspecifiedStops.map(s => s.id);
+
+    const finalOrderIds = assembleRouteOrder_(plan, priorityOrderIds, unspecifiedOrderIds)
+      .filter(id => byId.has(id)); // 保險：理論上全部都在 byId 裡，過濾掉定位失敗但萬一混進來的 id
+
+    const resolvedRows = finalOrderIds.map(id => todayList.find(r => r.id === id)).filter(Boolean);
+    const unresolvedRows = todayList.filter(r => !finalOrderIds.includes(r.id));
+    todayList = [...resolvedRows, ...unresolvedRows];
+    orderMode = 'route';
+    savePlanState();
+  } catch (e) {
+    if (warnEl) warnEl.innerHTML = `<div class="empty-hint">路線計算失敗：${escapeHtml(e.message)}</div>`;
+    btn.disabled = false; btn.textContent = '計算路線';
+    return;
+  }
+  await recalcManualOrderTimes_(); // 最後 1 次 Routes API 呼叫：固定順序算真正的車程時間（自己管按鈕狀態/警示訊息）
 }
 
 </script>
