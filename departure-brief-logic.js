@@ -57,10 +57,10 @@ export function timeSpeech_(hhmm) {
 // 「跑完的站不唸」），其餘待去各自示範送貨／對帳／老爸帳＋待追蹤＋目的備註＋店家規則四種情境。
 export const DEMO_BRIEF_INPUT_ = {
   rows: [
-    { storeId: 'DEMO1', name: '牧風藥局', types: [], purposes: ['例行拜訪'], arrival: '13:50', status: '完成', autoTask: '', purposeNote: '', amount: '' },
-    { storeId: 'DEMO2', name: '熊羽健保藥局', types: ['送貨'], purposes: ['送貨'], arrival: '14:05', status: '待去', autoTask: '送貨 $3,200', purposeNote: '', amount: '3200' },
-    { storeId: 'DEMO3', name: '松江健保藥局', types: ['寄賣對帳'], purposes: ['對帳請款'], arrival: '14:40', status: '待去', autoTask: '對帳 3 張 $28,450', purposeNote: '帶新品試用包', amount: '' },
-    { storeId: 'DEMO4', name: '仁愛藥局', types: [], purposes: ['例行拜訪'], arrival: '15:20', status: '待去', autoTask: '帳單還老爸', purposeNote: '', amount: '' },
+    { storeId: 'DEMO1', regionKey: 'No2', name: '牧風藥局', types: [], purposes: ['例行拜訪'], arrival: '13:50', status: '完成', autoTask: '', purposeNote: '', amount: '' },
+    { storeId: 'DEMO2', regionKey: 'No3', name: '熊羽健保藥局', types: ['送貨'], purposes: ['送貨'], arrival: '14:05', status: '待去', autoTask: '送貨 $3,200', purposeNote: '', amount: '3200' },
+    { storeId: 'DEMO3', regionKey: 'No1', name: '松江健保藥局', types: ['寄賣對帳'], purposes: ['對帳請款'], arrival: '14:40', status: '待去', autoTask: '對帳 3 張 $28,450', purposeNote: '帶新品試用包', amount: '' },
+    { storeId: 'DEMO4', regionKey: 'No4', name: '仁愛藥局', types: [], purposes: ['例行拜訪'], arrival: '15:20', status: '待去', autoTask: '帳單還老爸', purposeNote: '', amount: '' },
   ],
   followups: [
     { storeId: 'DEMO2', item: '確認退貨' },
@@ -68,7 +68,21 @@ export const DEMO_BRIEF_INPUT_ = {
   rules: {
     DEMO4: { status: '提醒', rules: ['拜訪前先打電話'] },
   },
+  deliveryCounts: { DEMO2: 2 },
+  nextReminders: { DEMO3: '跟藥師確認新品試用的反應', DEMO4: '問老闆娘下個月要不要補貨' },
 };
+
+// 2026-12-08：送貨改講「幾筆貨」不講金額（使用者：金額對出門沒意義）。筆數＝訂單主檔當天
+// 業務親送的訂單數，worker.js 算好丟進來（deliveryCounts）。
+const COUNT_ZH_ = ['', '一', '兩', '三', '四', '五', '六', '七', '八', '九', '十'];
+export function countZh_(n) {
+  const k = parseInt(n, 10);
+  return k > 0 && k <= 10 ? COUNT_ZH_[k] : (k > 0 ? String(k) : '');
+}
+function deliveryPhrase_(count) {
+  const c = countZh_(count);
+  return c ? `送${c}筆貨` : '送貨';
+}
 
 function ordinal_(i) { return ORDINALS_[i] || String(i + 1); }
 
@@ -82,7 +96,13 @@ function endSentence_(s) {
   return t ? t + '。' : '';
 }
 
-export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo }) {
+// 拜訪內容裡 field-v2 存的「下次要記得：xxx」（field-v2.html 把下次要記得附在拜訪內容最後一行）
+export function extractNextReminder_(content) {
+  const m = String(content || '').match(/下次要記得[：:]\s*([^\n]+)/);
+  return m ? m[1].trim() : '';
+}
+
+export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo, deliveryCounts, nextReminders, folderColors }) {
   const m = BRIEF_MODES_.includes(mode) ? mode : 'all';
   const all = Array.isArray(rows) ? rows : [];
   const pending = all.filter(r => DONE_STATUSES_.indexOf(r.status || '待去') < 0);
@@ -110,6 +130,9 @@ export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo 
       isRecon: types.includes('寄賣對帳') || purposes.includes('對帳請款'),
       forDad: /老爸/.test(autoTask),
       amount: amountSpeech_(r.amount),
+      deliveryCount: (r.storeId && deliveryCounts && deliveryCounts[r.storeId]) || 0,
+      regionKey: r.regionKey || '',
+      nextReminder: String((r.storeId && nextReminders && nextReminders[r.storeId]) || '').trim(),
       autoTask,
       purposeNote: String(r.purposeNote || '').trim(),
       followups: fus.map(f => String(f.item).split(/\r?\n/)[0].trim()).filter(Boolean),
@@ -119,8 +142,8 @@ export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo 
   });
 
   const rawText = m === 'next' ? renderNextText_(stops, all.length)
-    : m === 'bring' ? renderBringText_(stops, all.length)
-    : renderBriefText_(stops, all.length);
+    : m === 'bring' ? renderBringText_(stops, all.length, folderColors)
+    : renderBriefText_(stops, all.length, folderColors);
   const text = demo ? '這是測試資料。\n' + rawText : rawText;
   return { date, mode: m, demo: !!demo, total: all.length, remaining: stops.length, stops, text };
 }
@@ -138,22 +161,44 @@ export function stopSpeech_(s, idx, { withOrdinal = true } = {}) {
   const lead = withOrdinal ? `第${ordinal_(idx)}站${s.name}` : s.name;
   let head = lead;
   if (t) head += `，預計${t}到`;
-  const task = speechify_(s.autoTask);
+  // 送貨那段把金額換成筆數：「送貨 $3,200」→「送兩筆貨」
+  const task = speechify_(String(s.autoTask || '').replace(/送貨\s*\$?\s*[\d,]*\s*元?/, s.isDelivery ? deliveryPhrase_(s.deliveryCount) : '$&'));
   // 「要做的事」開頭已經是目的（例：送貨 3200元）就不再重複說「這次是送貨」
-  const purposes = s.purposes.filter(p => !task.startsWith(p.slice(0, 2)));
+  const purposes = s.purposes.filter(p => !task.startsWith(p.slice(0, 2)) && !(p === '送貨' && /^送.*貨/.test(task)));
   if (purposes.length) head += `，這次是${purposes.join('跟')}`;
   parts.push(endSentence_(head));
   if (task) parts.push(endSentence_(task));
   if (s.purposeNote) parts.push(endSentence_(speechify_(s.purposeNote)));
-  const fus = s.followups.filter(f => !(s.autoTask && s.autoTask.includes(f)));
-  if (fus.length) parts.push(endSentence_('還要追蹤' + fus.map(speechify_).join('，還有')));
+  const reminds = remindItems_(s);
+  if (reminds.length) parts.push(endSentence_('要記得' + reminds.join('，還有')));
   if (s.ruleNotes.length) parts.push(endSentence_((s.ruleBlocked ? '要注意，' : '提醒你，') + s.ruleNotes.map(speechify_).join('，')));
   return parts.join('');
 }
 
-function bringItems_(stops) {
+// 帳單資料夾：只有要寄單／請款／對帳，或有老爸帳的站才需要（使用者 2026-12-08：送貨不用帶）。
+// 這些站各在哪一區（No1~No7，一區一個實體資料夾），依出現順序去重。
+// 「No1」唸成「一號」，有設定顏色就唸「一號紅色資料夾」。
+export function needsFolder_(s) {
+  return s.isRecon || s.forDad || /請款|寄單|對帳/.test(s.autoTask || '') || (s.purposes || []).some(p => /請款|對帳/.test(p));
+}
+export function folderPhrase_(stops, folderColors) {
+  const keys = [];
+  stops.filter(needsFolder_).forEach(s => { if (s.regionKey && !keys.includes(s.regionKey)) keys.push(s.regionKey); });
+  if (!keys.length) return '';
+  const names = keys.map(k => {
+    const n = parseInt(String(k).replace(/\D/g, ''), 10);
+    const num = n ? (n === 2 ? '二' : countZh_(n)) + '號' : String(k);
+    const color = (folderColors && folderColors[k]) || '';
+    return num + color + '資料夾';
+  });
+  return names.length === 1 ? names[0] : names.slice(0, -1).join('、') + '跟' + names[names.length - 1];
+}
+
+function bringItems_(stops, folderColors) {
   const items = [];
-  stops.filter(s => s.isDelivery).forEach(s => items.push(`${shortName_(s.name)}要送的貨${s.amount ? '，' + s.amount : ''}`));
+  const folder = folderPhrase_(stops, folderColors);
+  if (folder) items.push(folder);
+  stops.filter(s => s.isDelivery).forEach(s => { const c = countZh_(s.deliveryCount); items.push(`${shortName_(s.name)}要送的${c ? c + '筆' : ''}貨`); });
   stops.filter(s => s.isRecon).forEach(s => items.push(`${shortName_(s.name)}的對帳單`));
   stops.filter(s => s.forDad).forEach(s => items.push(`${shortName_(s.name)}要給老爸的帳`));
   stops.filter(s => /帶/.test(s.purposeNote)).forEach(s => items.push(`${shortName_(s.name)}那邊${speechify_(s.purposeNote).replace(/^帶/, '要帶')}`));
@@ -161,17 +206,35 @@ function bringItems_(stops) {
 }
 
 function headSentence_(stops, total) {
-  return stops.length === total ? `今天有${stops.length}站。` : `今天還剩${stops.length}站。`;
+  return `今天${stops.length === total ? '有' : '還剩'}${countZh_(stops.length) || stops.length}個站。`;
 }
 
-export function renderBriefText_(stops, total) {
+// 2026-12-08 使用者回饋：全覽版只留「今天有幾個站＋要帶的東西」，每站逐一唸太重複；改成再加
+// 「要記得的事」＝上次拜訪「下次要記得」＋未完成待追蹤（重複的只講一次）。
+export function remindItems_(s) {
+  const items = [];
+  const push = t => {
+    const v = speechify_(t).replace(/[。；;]+$/, '');
+    if (!v) return;
+    if (items.some(x => x.includes(v) || v.includes(x))) return;
+    items.push(v);
+  };
+  if (s.nextReminder) push(s.nextReminder);
+  s.followups.filter(f => !(s.autoTask && s.autoTask.includes(f))).forEach(push);
+  return items;
+}
+
+export function renderBriefText_(stops, total, folderColors) {
   const empty = emptyText_(stops, total);
   if (empty) return empty;
   const out = [headSentence_(stops, total)];
-  const items = bringItems_(stops);
+  const items = bringItems_(stops, folderColors);
   if (items.length) out.push(endSentence_('記得帶' + joinZh_(items)));
-  stops.forEach((s, i) => out.push(stopSpeech_(s, i)));
-  out.push('就這些，路上小心。');
+  const reminds = stops
+    .map(s => ({ name: shortName_(s.name), items: remindItems_(s) }))
+    .filter(x => x.items.length)
+    .map(x => `${x.name}，${x.items.join('，還有')}`);
+  if (reminds.length) out.push(endSentence_('要記得：' + reminds.join('。')));
   return out.join('\n');
 }
 
@@ -181,15 +244,15 @@ export function renderNextText_(stops, total) {
   const s = stops[0];
   const out = ['下一站，' + stopSpeech_(s, 0, { withOrdinal: false })];
   const rest = stops.length - 1;
-  out.push(rest ? `這家跑完，後面還有${rest}站。` : '這是今天最後一站了。');
+  out.push(rest ? `這家跑完，後面還有${countZh_(rest) || rest}個站。` : '這是今天最後一站了。');
   return out.join('\n');
 }
 
-export function renderBringText_(stops, total) {
+export function renderBringText_(stops, total, folderColors) {
   const empty = emptyText_(stops, total);
   if (empty) return empty;
   const out = [headSentence_(stops, total)];
-  const items = bringItems_(stops);
+  const items = bringItems_(stops, folderColors);
   out.push(items.length ? endSentence_('出門前確認一下，要帶' + joinZh_(items)) : '今天不用特別帶東西。');
   const first = stops[0];
   const t = timeSpeech_(first.arrival);
