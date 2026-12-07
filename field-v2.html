@@ -138,6 +138,15 @@
   .stop-row.skipped .stop-dot { border-style: dashed; }
   .stop-main { flex: 1; min-width: 0; }
   .stop-name { font-size: var(--sr-text-base); font-weight: var(--sr-weight-medium); }
+  /* 2026-12-07「每列 ✕」：toggle-area 跟 ✕ 分成兩個不相交的點擊區（✕ 不能是 data-stop-toggle
+     元素的子節點，否則 closest('[data-stop-toggle]') 還是會命中，點 ✕ 會連帶展開該列）。 */
+  .stop-toggle-area { display: flex; align-items: center; gap: var(--sr-space-4); flex: 1; min-width: 0; cursor: pointer; }
+  .stop-remove-x {
+    flex-shrink: 0; width: 32px; height: 32px; border-radius: 50%; padding: 0;
+    border: 1px solid var(--sr-line-soft); background: var(--sr-bg); color: var(--sr-ink-2);
+    font-size: var(--sr-text-sm); line-height: 1; display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
   .stop-detail {
     margin-top: calc(var(--sr-space-3) * -1); padding: var(--sr-space-4) var(--sr-space-5);
     border: 1px solid var(--sr-line-soft); border-top: none; border-radius: 0 0 var(--sr-radius-md) var(--sr-radius-md);
@@ -762,18 +771,29 @@ if (IS_TEST_MODE) {
 // 2026-12-02「今天不去」專用：比 fv2Toast_ 多一顆「還原」按鈕、顯示時間拉長（5秒，給使用者
 // 反應時間），按下還原立刻收起不等自動淡出。跟 fv2Toast_ 分開一個 DOM 節點，兩種 toast 疊著
 // 出現時不會互相蓋掉內容。
+// 2026-12-07 修：bottom 原本寫死 140px，是猜的數字，跟首頁實際的 .bottombar（今日/地圖/收工
+// 那條窄窄的分頁列，含 safe-area 通常不到 80px）對不上——140px 比分頁列高出一大段，結果 toast
+// 浮在 .body-scroll 中間，蓋住清單裡的某一列，不是真的「貼在底部操作列上方」。改成每次顯示時
+// 量目前畫面上 .bottombar 的實際高度（本身的 padding 已經含 env(safe-area-inset-bottom)，這裡
+// 不再疊加一次），toast 永遠貼在它正上方，跟畫面上其實有多高無關、也不受切換畫面影響。
+function fv2ToastUndoBottomPx_(bottombarHeightPx) {
+  return bottombarHeightPx + 12;
+}
 function fv2ToastUndo_(msg, onUndo) {
   let el = document.getElementById('fv2-toast-undo');
   if (!el) {
     el = document.createElement('div');
     el.id = 'fv2-toast-undo';
-    el.style.cssText = 'position:fixed;left:50%;bottom:calc(140px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%);max-width:340px;' +
+    el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);max-width:340px;' +
       'padding:10px 16px;border-radius:8px;font-size:14px;z-index:999;display:flex;align-items:center;gap:14px;' +
       'box-shadow:0 4px 12px rgba(0,0,0,.2);transition:opacity .2s;background:var(--sr-ink);color:#fff;';
     el.innerHTML = '<span></span><button type="button" style="background:none;border:none;color:inherit;' +
       'text-decoration:underline;font-weight:700;cursor:pointer;padding:0;white-space:nowrap">還原</button>';
     document.body.appendChild(el);
   }
+  const activeBottombar = document.querySelector('.screen.active .bottombar');
+  const bbHeight = activeBottombar ? activeBottombar.getBoundingClientRect().height : 0;
+  el.style.bottom = fv2ToastUndoBottomPx_(bbHeight) + 'px';
   el.querySelector('span').textContent = msg;
   el.style.opacity = '1';
   clearTimeout(el._hideTimer);
@@ -1504,8 +1524,17 @@ function fv2RenderHome() {
     else if (i === nextIdx) { cls = 'current'; sub = `目前站 · ${(r.purposes || []).join('、') || '—'}`; }
     else { sub = `${r.arrival ? '預計 ' + r.arrival + ' 到 · ' : ''}${(r.purposes || []).join('、') || '—'}`; }
     const stopKey = r.storeId || r.address || String(i);
-    return `<div class="stop-row ${cls}" data-stop-toggle="${escapeHtml_(stopKey)}" style="cursor:pointer">
-        <div class="stop-dot">${dot}</div><div class="stop-main"><div class="stop-name">${escapeHtml_(r.name)}</div><div class="stop-sub">${sub}</div></div>
+    // 2026-12-07「每列 ✕」：不用展開就能「今天不去」。只有待去（fv2CanRemoveToday_ 同一個白名單
+    // 判斷，跟詳情區/下一站卡片那顆「今天不去」共用）才顯示；✕ 跟展開區分別放在 stop-toggle-area
+    // 之外，兩個互不重疊的點擊區，點 ✕ 不會連帶觸發展開。
+    const removeX = fv2CanRemoveToday_(r.status)
+      ? `<button class="stop-remove-x" data-remove-quick-id="${escapeHtml_(stopKey)}" aria-label="今天不去${escapeHtml_(r.name)}" title="今天不去">✕</button>`
+      : '';
+    return `<div class="stop-row ${cls}">
+        <div class="stop-toggle-area" data-stop-toggle="${escapeHtml_(stopKey)}">
+          <div class="stop-dot">${dot}</div><div class="stop-main"><div class="stop-name">${escapeHtml_(r.name)}</div><div class="stop-sub">${sub}</div></div>
+        </div>
+        ${removeX}
       </div>
       <div class="stop-detail" data-stop-detail="${escapeHtml_(stopKey)}" hidden></div>`;
   }).join('') || '<div class="center-note">今天還沒有排任何站點</div>';
@@ -3292,7 +3321,26 @@ document.addEventListener('click', (e) => {
     fv2Toast_('操作失敗：' + err.message, true);
   }
 });
+// 2026-12-07「每列 ✕」：跟上面 data-remove-id 共用同一個 fv2RemoveStopToday_／還原 toast，
+// 唯一的差異是不跳 window.confirm——已經有 5 秒「還原」toast 可以反悔，清單每一列都放一顆
+// confirm 對話框反而更容易讓人覺得煩而不細看，依還原機制本身的設計意圖判斷不需要二次確認。
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-remove-quick-id]');
+  if (!btn) return;
+  e.stopPropagation();
+  try {
+    const key = btn.dataset.removeQuickId;
+    const row = FV2.todayRows.find(r => (r.storeId || r.address) === key);
+    if (!row) return;
+    fv2RemoveStopToday_(row, btn);
+  } catch (err) {
+    fv2Toast_('操作失敗：' + err.message, true);
+  }
+});
 async function fv2RemoveStopToday_(row, btn) {
+  // 按鈕文字可能是「今天不去」（下一站卡片/展開區）或「✕」（清單每列），失敗時要恢復成按下
+  // 之前原本的文字，不能寫死某一種，否則另一種按鈕失敗後文字會跑掉。
+  const originalBtnText = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '處理中…'; }
   const key = row.storeId || row.address;
   const { storeId, address } = fv2StoreOrAddr_(key);
@@ -3304,7 +3352,7 @@ async function fv2RemoveStopToday_(row, btn) {
     result = { ok: false, error: e.message };
   }
   if (!result.ok) {
-    if (btn) { btn.disabled = false; btn.textContent = '今天不去'; }
+    if (btn) { btn.disabled = false; btn.textContent = originalBtnText; }
     if (result.conflict) {
       fv2Toast_('這站剛被桌機改過，已重新整理資料，請確認後再試一次', true);
       fv2RenderHome(); // fv2MarkTodayStatus_ 已經把最新 row 寫回 FV2.todayRows，重畫才會反映
