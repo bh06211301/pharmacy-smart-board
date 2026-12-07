@@ -1,29 +1,72 @@
-// CarPlay 出發清單（2026-12-07）：iPhone 捷徑在「連上 CarPlay」時呼叫 GET /api/departure-brief，
-// 拿到一段可以直接顯示成通知、或讓 Siri 唸出來的純文字。這裡只放純函式（不碰 fetch/KV/試算表），
-// worker.js 負責把「今日行程／待追蹤／店家規則」整理成下面的純物件再丟進來，測試直接 import 這支。
+// CarPlay 出發清單（2026-12-07）：iPhone 捷徑呼叫 GET /api/departure-brief，拿到一段給通知顯示、
+// 也給 Siri「朗讀」的文字。這裡只放純函式（不碰 fetch/KV/試算表），worker.js 負責把「今日行程／
+// 待追蹤／店家規則」整理成下面的純物件再丟進來，測試直接 import 這支。
+//
+// 2026-12-07 晚 v2：改成口語（使用者實際用 Siri 聽，條列的「1.」「｜」「（）」唸起來很怪），並加 mode：
+//   mode='all'（預設）  全部剩下的站，一站一句
+//   mode='next'         只講下一站要做什麼＋後面還有幾站（CarPlay 每次上車用）
+//   mode='bring'        只講今天要帶的東西＋第一站（離開公司時用）
 //
 // 輸入：
 //   date       'YYYY-MM-DD'
 //   rows       今日行程列（todayPlanRowToObj_ 的形狀，已排除「移除」並依順序排好）
-//   followups  [{ storeId, item, deadlineType, deadline }]（只放「未完成」）
+//   followups  [{ storeId, item }]（只放「未完成」）
 //   rules      { [storeId]: { status, rules:[說明文字] } }（evalRuleStatus 的結果，只放非「可以去」）
-// 輸出：{ date, total, remaining, stops:[...], text }
+//   mode       'all' | 'next' | 'bring'
+// 輸出：{ date, mode, total, remaining, stops:[...], text }
 //
-// 只算「還沒做完」的站（狀態＝待去／已到），已完成／跳過的不再提醒——下午中途重新上車再觸發
-// 一次時，清單會自動只剩後面的站。
+// 只算「還沒做完」的站（狀態＝待去／已到），已完成／跳過的不再提醒。
 
 const DONE_STATUSES_ = ['完成', '跳過', '移除'];
+const ORDINALS_ = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二', '十三', '十四', '十五'];
+export const BRIEF_MODES_ = ['all', 'next', 'bring'];
 
-function shortName_(name) {
-  return String(name || '').trim().replace(/(健保|大|藥師)?藥局$/, '').trim() || String(name || '').trim();
+export function shortName_(name) {
+  const s = String(name || '').trim();
+  return s.replace(/(健保|大|藥師)?藥局$/, '').trim() || s;
 }
 
-function money_(v) {
+// 金額唸法：Siri 看到「$3,200」會唸成「三千兩百美元」，改成「3200元」
+function amountSpeech_(v) {
   const n = Number(String(v || '').replace(/[^\d.-]/g, ''));
-  return Number.isFinite(n) && n > 0 ? '$' + n.toLocaleString('en-US') : '';
+  return Number.isFinite(n) && n > 0 ? Math.round(n) + '元' : '';
 }
 
-export function buildDepartureBrief_({ date, rows, followups, rules }) {
+// 「要做的事」是 planner 自動組的短文字（例：「對帳 3 張 $28,450」），把金額符號改成唸得順的格式
+export function speechify_(text) {
+  return String(text || '')
+    .replace(/\$\s*([\d,]+)/g, (_, d) => d.replace(/,/g, '') + '元')
+    .replace(/[｜|]/g, '，')
+    .replace(/[（(]/g, '，').replace(/[）)]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// 'HH:MM'（24 小時制）→「下午4點22分」；格式不對就回空字串，不唸
+export function timeSpeech_(hhmm) {
+  const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return '';
+  const h = parseInt(m[1], 10), min = parseInt(m[2], 10);
+  if (h > 23 || min > 59) return '';
+  const period = h < 5 ? '凌晨' : h < 12 ? '早上' : h < 13 ? '中午' : h < 18 ? '下午' : '晚上';
+  const h12 = h > 12 ? h - 12 : (h === 0 ? 12 : h);
+  return `${period}${h12}點${min ? min + '分' : ''}`;
+}
+
+function ordinal_(i) { return ORDINALS_[i] || String(i + 1); }
+
+function joinZh_(items) {
+  if (items.length <= 1) return items.join('');
+  return items.slice(0, -1).join('、') + '，還有' + items[items.length - 1];
+}
+
+function endSentence_(s) {
+  const t = String(s || '').trim().replace(/[，,、。；;]+$/, '');
+  return t ? t + '。' : '';
+}
+
+export function buildDepartureBrief_({ date, rows, followups, rules, mode }) {
+  const m = BRIEF_MODES_.includes(mode) ? mode : 'all';
   const all = Array.isArray(rows) ? rows : [];
   const pending = all.filter(r => DONE_STATUSES_.indexOf(r.status || '待去') < 0);
 
@@ -35,11 +78,8 @@ export function buildDepartureBrief_({ date, rows, followups, rules }) {
 
   const stops = pending.map((r, i) => {
     const types = r.types || [];
-    const purposes = r.purposes || [];
-    const isDelivery = types.includes('送貨') || purposes.includes('送貨');
-    const isRecon = types.includes('寄賣對帳') || purposes.includes('對帳請款');
+    const purposes = (r.purposes || []).filter(Boolean);
     const autoTask = String(r.autoTask || '').trim();
-    const forDad = /老爸/.test(autoTask);
     const fus = (r.storeId && followupsByStore[r.storeId]) || [];
     const rule = (r.storeId && rules && rules[r.storeId]) || null;
     return {
@@ -48,64 +88,93 @@ export function buildDepartureBrief_({ date, rows, followups, rules }) {
       name: String(r.name || '').trim(),
       arrival: r.arrival || '',
       status: r.status || '待去',
-      isDelivery, isRecon, forDad,
-      amount: money_(r.amount),
+      purposes,
+      isDelivery: types.includes('送貨') || purposes.includes('送貨'),
+      isRecon: types.includes('寄賣對帳') || purposes.includes('對帳請款'),
+      forDad: /老爸/.test(autoTask),
+      amount: amountSpeech_(r.amount),
       autoTask,
       purposeNote: String(r.purposeNote || '').trim(),
-      followups: fus.map(f => f.item),
-      ruleNotes: rule ? (rule.rules || []) : [],
+      followups: fus.map(f => String(f.item).split(/\r?\n/)[0].trim()).filter(Boolean),
+      ruleNotes: rule ? (rule.rules || []).filter(Boolean) : [],
       ruleBlocked: !!(rule && rule.status === '擋住'),
     };
   });
 
-  return { date, total: all.length, remaining: stops.length, stops, text: renderBriefText_(stops, all.length) };
+  const text = m === 'next' ? renderNextText_(stops, all.length)
+    : m === 'bring' ? renderBringText_(stops, all.length)
+    : renderBriefText_(stops, all.length);
+  return { date, mode: m, total: all.length, remaining: stops.length, stops, text };
 }
 
-// 文字刻意短：通知只看得到前幾行、Siri 唸太長會聽不完。順序：總覽 → 要帶的東西 → 每站一行 →
-// 待追蹤 → 店家規則提醒。
-export function renderBriefText_(stops, total) {
+function emptyText_(stops, total) {
   if (!total) return '今天還沒有排今日清單。';
-  if (!stops.length) return `今天 ${total} 站都跑完了，收工！`;
+  if (!stops.length) return `今天${total}站都跑完了，收工！`;
+  return null;
+}
 
-  const lines = [];
+// 一站講一段：「第一站光唯，預計下午4點22分到，這次是例行拜訪。要對帳3張28450元。要追蹤確認退貨。注意，週一公休。」
+export function stopSpeech_(s, idx, { withOrdinal = true } = {}) {
+  const parts = [];
+  const t = timeSpeech_(s.arrival);
+  const lead = withOrdinal ? `第${ordinal_(idx)}站${s.name}` : s.name;
+  let head = lead;
+  if (t) head += `，預計${t}到`;
+  const task = speechify_(s.autoTask);
+  // 「要做的事」開頭已經是目的（例：送貨 3200元）就不再重複說「這次是送貨」
+  const purposes = s.purposes.filter(p => !task.startsWith(p.slice(0, 2)));
+  if (purposes.length) head += `，這次是${purposes.join('跟')}`;
+  parts.push(endSentence_(head));
+  if (task) parts.push(endSentence_(task));
+  if (s.purposeNote) parts.push(endSentence_(speechify_(s.purposeNote)));
+  const fus = s.followups.filter(f => !(s.autoTask && s.autoTask.includes(f)));
+  if (fus.length) parts.push(endSentence_('還要追蹤' + fus.map(speechify_).join('，還有')));
+  if (s.ruleNotes.length) parts.push(endSentence_((s.ruleBlocked ? '要注意，' : '提醒你，') + s.ruleNotes.map(speechify_).join('，')));
+  return parts.join('');
+}
+
+function bringItems_(stops) {
+  const items = [];
+  stops.filter(s => s.isDelivery).forEach(s => items.push(`${shortName_(s.name)}要送的貨${s.amount ? '，' + s.amount : ''}`));
+  stops.filter(s => s.isRecon).forEach(s => items.push(`${shortName_(s.name)}的對帳單`));
+  stops.filter(s => s.forDad).forEach(s => items.push(`${shortName_(s.name)}要給老爸的帳`));
+  stops.filter(s => /帶/.test(s.purposeNote)).forEach(s => items.push(`${shortName_(s.name)}那邊${speechify_(s.purposeNote).replace(/^帶/, '要帶')}`));
+  return items;
+}
+
+function headSentence_(stops, total) {
+  return stops.length === total ? `今天有${stops.length}站。` : `今天還剩${stops.length}站。`;
+}
+
+export function renderBriefText_(stops, total) {
+  const empty = emptyText_(stops, total);
+  if (empty) return empty;
+  const out = [headSentence_(stops, total)];
+  const items = bringItems_(stops);
+  if (items.length) out.push(endSentence_('記得帶' + joinZh_(items)));
+  stops.forEach((s, i) => out.push(stopSpeech_(s, i)));
+  out.push('就這些，路上小心。');
+  return out.join('\n');
+}
+
+export function renderNextText_(stops, total) {
+  const empty = emptyText_(stops, total);
+  if (empty) return empty;
+  const s = stops[0];
+  const out = ['下一站，' + stopSpeech_(s, 0, { withOrdinal: false })];
+  const rest = stops.length - 1;
+  out.push(rest ? `這家跑完，後面還有${rest}站。` : '這是今天最後一站了。');
+  return out.join('\n');
+}
+
+export function renderBringText_(stops, total) {
+  const empty = emptyText_(stops, total);
+  if (empty) return empty;
+  const out = [headSentence_(stops, total)];
+  const items = bringItems_(stops);
+  out.push(items.length ? endSentence_('出門前確認一下，要帶' + joinZh_(items)) : '今天不用特別帶東西。');
   const first = stops[0];
-  const head = total === stops.length
-    ? `今天 ${stops.length} 站`
-    : `還剩 ${stops.length} 站（共 ${total}）`;
-  lines.push(`${head}，第一站 ${first.name}${first.arrival ? '（' + first.arrival + '）' : ''}`);
-
-  const bring = [];
-  const deliveries = stops.filter(s => s.isDelivery);
-  if (deliveries.length) bring.push(`送貨 ${deliveries.map(s => shortName_(s.name) + (s.amount ? ' ' + s.amount : '')).join('、')}`);
-  const recons = stops.filter(s => s.isRecon);
-  if (recons.length) bring.push(`對帳單 ${recons.map(s => shortName_(s.name)).join('、')}`);
-  const dad = stops.filter(s => s.forDad);
-  if (dad.length) bring.push(`老爸的帳 ${dad.map(s => shortName_(s.name)).join('、')}`);
-  if (bring.length) lines.push('要帶：' + bring.join('；'));
-
-  lines.push('');
-  stops.forEach(s => {
-    const bits = [];
-    if (s.autoTask) bits.push(s.autoTask);
-    if (s.purposeNote) bits.push(s.purposeNote);
-    const mark = s.ruleBlocked ? '⚠️' : '';
-    lines.push(`${s.order}. ${mark}${s.name}${s.arrival ? ' ' + s.arrival : ''}${bits.length ? '｜' + bits.join('；') : ''}`);
-  });
-
-  const fuLines = [];
-  stops.forEach(s => {
-    s.followups.forEach(item => {
-      const firstLine = String(item).split(/\r?\n/)[0].trim();
-      if (!firstLine) return;
-      if (s.autoTask && s.autoTask.includes(firstLine)) return; // 要做的事已經帶出來了，不重複
-      fuLines.push(`・${shortName_(s.name)}：${firstLine}`);
-    });
-  });
-  if (fuLines.length) { lines.push(''); lines.push('待追蹤：'); lines.push(...fuLines); }
-
-  const ruleLines = [];
-  stops.forEach(s => s.ruleNotes.forEach(n => { if (n) ruleLines.push(`・${shortName_(s.name)}：${n}`); }));
-  if (ruleLines.length) { lines.push(''); lines.push('店家提醒：'); lines.push(...ruleLines); }
-
-  return lines.join('\n');
+  const t = timeSpeech_(first.arrival);
+  out.push(endSentence_(`第一站是${first.name}${t ? '，預計' + t + '到' : ''}`));
+  return out.join('\n');
 }
