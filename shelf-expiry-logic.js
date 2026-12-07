@@ -218,3 +218,89 @@ export function needsExpiryReminder({ orders = [], returns = [], existingRecords
 
   return needsExpiryCheck({ today, lastDeliveryDate, monthsThreshold, latestObservation });
 }
+
+// ============================================================
+// 整批確認／整批送出（分支：feature/shelf-expiry-confirm-ui，2026-12-07）：純函式，不碰
+// DOM／localStorage／網路。field-v2.html 沒有 module export，比照本檔其他函式的既有慣例，
+// 複製一份進 field-v2.html（fv2-prefixed），改規則時兩邊要同步更新
+//（tools/test-shelf-expiry-confirm-ui.mjs 直接 import 這裡驗證）。
+//
+// 設計：選年/月（或任何快選按鈕）不再「選一個送一個」，而是先進「已確認（未送出）」這份本機
+// 暫存清單（pending list），按畫面上的「確認送出」才一次把整份清單送出。一個產品同時只能有
+// 一筆 pending 項目（再選一次視同覆蓋，不是疊加）。
+// ============================================================
+
+// localStorage key：含店家代號＋日期，重新整理/切店/切頁都能正確復原「這家店今天」的暫存清單，
+// 不會跟別家店或別一天的殘留資料混在一起。
+export function pendingStorageKey(storeId, dateIso) {
+  return `fv2ShelfExpiryPending:${storeId || ''}:${dateIso || ''}`;
+}
+
+// 新增或覆蓋一筆 pending 項目（同一個 productId 只保留最新一次選擇，不是疊加成多筆）。
+export function upsertPendingConfirm(list, entry) {
+  const others = (list || []).filter(e => e && e.productId !== entry.productId);
+  return [...others, { ...entry, status: entry.status || 'pending' }];
+}
+
+// 取消確認（使用者再點一下已確認項目、或按「復原」）：整筆移除，回到未確認狀態。
+export function removePendingConfirm(list, productId) {
+  return (list || []).filter(e => e && e.productId !== productId);
+}
+
+export function findPendingConfirm(list, productId) {
+  return (list || []).find(e => e && e.productId === productId) || null;
+}
+
+// 「已確認 N 項，尚未送出」的 N：pending（剛選完還沒送）＋failed（送過但失敗，仍需要使用者
+// 重試或正視）都算「尚未送出」；sending（送出中）跟 sent（已成功）不算，不能讓使用者以為
+// 還要再按一次送出鍵。
+export function pendingNeedsSendCount(list) {
+  return (list || []).filter(e => e && (e.status === 'pending' || e.status === 'failed')).length;
+}
+
+// 存進 localStorage 前先過濾：只留「還沒成功送出」的項目（pending／failed），sent 的不用存，
+// 因為已經安全在 server 上了，重新整理後本來就會從 /shelf-expiry 讀回來，不需要本機再記一份；
+// 這樣也避免 localStorage 愈用愈大、裝著一堆其實已經沒用的「已送出」殘留記錄。failed 存回去時
+// 正規化成 pending（重新整理後沒辦法確定使用者有沒有看過失敗訊息，統一當作「還沒送」處理，
+// 讓使用者在畫面上重新選一次送出時機，不是自動幫他決定要不要重試）。
+export function serializePendingForStorage(list) {
+  return (list || [])
+    .filter(e => e && (e.status === 'pending' || e.status === 'failed'))
+    .map(e => ({ ...e, status: 'pending', errorMsg: undefined }));
+}
+
+// 從 localStorage 讀回來：格式不是陣列、JSON壞掉、或任何例外都回空陣列，不拋錯讓整個畫面壞掉。
+export function parsePendingFromStorage(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(e => e && e.productId).map(e => ({ ...e, status: 'pending', errorMsg: undefined }));
+  } catch (e) {
+    return [];
+  }
+}
+
+// 清單排序（取代／疊加在既有 fv2SortShelfExpiryRows_ 之上）：三層——
+// 1. 完全未確認、未記錄：最上面，依最近叫貨日由近到遠（跟原排序規則一致）。
+// 2. 已確認但尚未送出成功（pending／sending／failed）：沉到最下面，但排在「已送出/已記錄」
+//    之前——這些還需要使用者採取動作（等待送出或重試），比單純已完成的項目更該顯眼。
+// 3. 已送出成功（這次畫面存續期間的 sent）或本來就已經記錄在 server 上的：最底部，依效期
+//    由近到遠（跟原排序規則一致）。
+// rows 需帶 isRecorded／lastOrderDate／currentExpiry（既有欄位）；pendingByProduct 是
+// { [productId]: pendingEntry } 的查表。
+export function sortShelfExpiryRowsWithPending(rows, pendingByProduct) {
+  const lookup = pendingByProduct || {};
+  const tierOf = row => {
+    const pending = lookup[row.productId];
+    if (!pending) return row.isRecorded ? 2 : 0;
+    return (pending.status === 'sent') ? 2 : 1;
+  };
+  const tiers = [[], [], []];
+  (rows || []).forEach(row => { tiers[tierOf(row)].push(row); });
+  tiers[0].sort((a, b) => (b.lastOrderDate || '').localeCompare(a.lastOrderDate || ''));
+  // tier 1（已確認未送出）維持選取順序（陣列原有順序），不額外排序，方便使用者預期「剛選的
+  // 在接近剛才操作的位置」，不會因為排序規則被打散到意外的位置。
+  tiers[2].sort((a, b) => (a.currentExpiry || '').localeCompare(b.currentExpiry || ''));
+  return [...tiers[0], ...tiers[1], ...tiers[2]];
+}

@@ -165,6 +165,19 @@
   .choice-group { display: flex; flex-direction: column; gap: var(--sr-space-3); }
   .choice-group[hidden] { display: none; } /* [hidden] 的 UA 樣式 specificity 輸給上面那條 class 規則，要補回來，
     不然 .followup-reschedule-group 這種「平常隱藏、選到才顯示」的用法 hidden 屬性會形同虛設 */
+  /* 2026-12-07（分支：feature/shelf-expiry-confirm-ui）實測發現：店端效期的「手動輸入面板」
+     （#shelf-expiry-manual-panel，class="card" + 行內 style="display:flex"）一直都有同一個問題
+     ——fv2CloseManualPanel_ 把 hidden 設成 true，但畫面上完全沒有真的消失（computed display
+     仍是 flex），根因比上面 .choice-group 那個更深一層：這個元素的 display:flex 是寫在行內
+     style 裡，行內樣式的 cascade 優先度本來就贏過任何 selector 規則（不管那個 selector 特異度
+     多高），所以單純補一條 `#shelf-expiry-manual-panel[hidden]{display:none}` 沒有用（實測
+     驗證過，加了規則但 computed display 仍是 flex），要加 !important 才蓋得過行內樣式。這是
+     既有 bug，不是這個分支造成的，但會干擾這次新增的「確認送出」底部列（同一個畫面）驗證，
+     一併照更正確的手法（!important，因為對手是行內樣式）補上。 */
+  #shelf-expiry-manual-panel[hidden] { display: none !important; }
+  #shelf-expiry-bottombar[hidden],
+  #shelf-expiry-undo-bar[hidden],
+  #shelf-expiry-pending-bar[hidden] { display: none; }
   .choice {
     display: flex; align-items: center; gap: var(--sr-space-4);
     padding: var(--sr-space-5); border: 1px solid var(--sr-line); border-radius: var(--sr-radius-md);
@@ -228,6 +241,13 @@
   /* 「上次」快選按鈕：今天還沒記但之前記過，按鈕下面用小字標來源＋日期 */
   .shelf-last-wrap { display: flex; flex-direction: column; align-items: center; gap: 2px; }
   .shelf-last-meta { font-size: var(--sr-text-xs); color: var(--sr-ink-2); }
+  /* 整批確認／整批送出（分支8/9）：「已確認（未送出）」沿用跟 .card-hero 同一組藍框視覺
+     （border-color+inset box-shadow 疊一層，不是另外發明顏色），跟原本「✓ 已記錄」的中性樣式
+     區分開；「已送出」「送出中」「送出失敗」用文字＋ .tag 系列既有色票區分，不額外加框線。 */
+  .shelf-row.pending-confirm { border-color: var(--sr-primary); box-shadow: 0 0 0 1px var(--sr-primary) inset; }
+  .shelf-pending-btn { border-color: var(--sr-primary); color: var(--sr-primary-hover); background: var(--sr-primary-tint); }
+  .shelf-sent-tag { font-size: var(--sr-text-xs); color: var(--sr-ink-2); }
+  .shelf-failed-btn { border-color: var(--sr-danger); color: var(--sr-danger); background: var(--sr-danger-tint); }
   .sheet-backdrop {
     position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: flex-end; justify-content: center;
   }
@@ -456,17 +476,27 @@
         <div class="store-meta" id="shelf-expiry-manual-product-label"></div>
         <div>
           <div class="section-label">年份快選</div>
-          <div class="chip-group" id="shelf-expiry-manual-year-chips"></div>
+          <!-- data-single="true"：沒有這個屬性時，document 層級的通用 .chip 多選視覺委派
+               （約 L703，給標籤/拜訪類型等多選chip用）會在這個 chip 的 click 事件往上冒泡到
+               document 時，用「目前有沒有selected」做單純 toggle，把下面 fv2UpdateManualPanelConfirm_
+               剛設好的 selected 立刻蓋掉——這正是「單獨點年份/月份完全沒有變色」回報的根因，
+               不是另一個獨立的視覺 bug，兩邊都要加才會正確（年/月各自獨立單選）。 -->
+          <div class="chip-group" data-single="true" id="shelf-expiry-manual-year-chips"></div>
         </div>
         <div>
           <div class="section-label">月份快選</div>
-          <div class="chip-group" id="shelf-expiry-manual-month-chips"></div>
+          <div class="chip-group" data-single="true" id="shelf-expiry-manual-month-chips"></div>
         </div>
         <div class="stop-sub" id="shelf-expiry-manual-confirm"></div>
         <div class="chip-group" data-single="true" id="shelf-expiry-manual-source-chips">
           <span class="chip selected" data-value="實看">實看</span>
           <span class="chip" data-value="手動指定">手動指定</span>
         </div>
+        <!-- 2026-12-07 補充：依程式碼實際規則寫（FV2_SHELF_EXPIRY_SOURCE_PRIORITY_，見下方
+             fv2PickCurrentShelfExpiryRecords_），不是只憑直覺猜——手動指定的顯示優先序其實
+             高於實看（同一產品同時有兩筆記錄時，手動指定那筆會蓋過實看顯示，即使實看記錄日期
+             更新）；但「4個月內該檢查」提醒邏輯兩者視為同等重要，哪個記錄日期較新就用哪個。 -->
+        <div class="stop-sub">貨架上親眼看到效期選「實看」；用其他方式（電話問、估算、補登）才選「手動指定」——兩者都能消掉「該檢查」提醒，但顯示時手動指定會蓋過實看。</div>
         <label class="choice"><input type="checkbox" id="shelf-expiry-manual-outofstock"><div>這是庫外存貨（不在店內產品庫）</div></label>
         <details class="fixed-info">
           <summary class="stop-sub">更多</summary>
@@ -484,10 +514,22 @@
       </details>
     </div>
 
-    <!-- 延遲送出＋復原：固定在畫面底部，不隨內容捲動 -->
-    <div id="shelf-expiry-undo-bar" class="dad-note" hidden style="display:flex;justify-content:space-between;align-items:center;gap:var(--sr-space-3);margin:var(--sr-space-4)">
-      <span id="shelf-expiry-undo-text"></span>
-      <button class="btn" id="shelf-expiry-undo-btn">復原</button>
+    <!-- 底部固定區（分支：feature/shelf-expiry-confirm-ui）：沿用 main 的 .bottombar 手法
+         （position:sticky; bottom:0 + env(safe-area-inset-bottom)，見上方 CSS 註解），取代原本
+         只用 margin 把 undo-bar 頂到畫面底部的做法——原做法沒有 safe-area 留白，會被 iPhone
+         Safari 底部浮動網址列蓋住一部分。這個 wrapper 本身整段 hidden（兩個子區塊都沒內容時），
+         避免兩者都沒東西時仍出現一條空的 border-top 橫線。 -->
+    <div class="bottombar" id="shelf-expiry-bottombar" hidden>
+      <div id="shelf-expiry-undo-bar" class="dad-note" hidden style="display:flex;justify-content:space-between;align-items:center;gap:var(--sr-space-3)">
+        <span id="shelf-expiry-undo-text"></span>
+        <button class="btn" id="shelf-expiry-undo-btn">復原</button>
+      </div>
+      <!-- 整批確認／整批送出（分支8/9）：陸續選完多項效期後，這裡顯示待送出筆數，按「確認送出」
+           才一次把所有「已確認未送出」項目送出，不是選一個就送一個。 -->
+      <div id="shelf-expiry-pending-bar" hidden style="display:flex;justify-content:space-between;align-items:center;gap:var(--sr-space-3)">
+        <span id="shelf-expiry-pending-text" class="stop-sub"></span>
+        <button class="btn primary" id="shelf-expiry-submit-btn">確認送出</button>
+      </div>
     </div>
   </section>
 
@@ -1958,8 +2000,75 @@ let fv2ShelfExpiryReturns_ = [];          // 這家店的退貨紀錄（/pharmac
 let fv2ShelfExpiryExisting_ = [];         // 這家店目前的效期記錄
 let fv2ShelfExpirySource_ = '實看';       // 記住上次切換的來源，同畫面存續期間記住
 let fv2ShelfExpiryFilter_ = 'unrecorded'; // unrecorded|recorded|nearexpiry
+// 整批確認／整批送出（分支：feature/shelf-expiry-confirm-ui，2026-12-07）：這家店「今天」
+// 已確認但還沒按「確認送出」的本機暫存清單，陣列每筆 { productId, label, yearMonth, source,
+// outOfStock, note, recordId, expiryKey, status:'pending'|'sending'|'sent'|'failed', errorMsg }。
+// 只存「這家店＋今天」這份，換店/換日期會換成另一把 localStorage key，讀取見
+// fv2RenderShelfExpiryData_ 開頭、送出見 fv2ShelfExpirySubmitAllPending_。
+let fv2ShelfExpiryPending_ = [];
 
 function fv2ShelfExpirySheetName_() { return fv2SheetNameFor_(undefined, '店端效期_TEST'); }
+
+// ---- 複製自 shelf-expiry-logic.js 的整批確認／整批送出純函式（field-v2.html 沒有 module
+// export，比照本檔其他函式的既有慣例複製貼上；改規則時兩邊要同步更新，
+// tools/test-shelf-expiry-confirm-ui.mjs 直接 import 原始模組驗證）----
+function fv2PendingStorageKey_(storeId, dateIso) {
+  return `fv2ShelfExpiryPending:${storeId || ''}:${dateIso || ''}`;
+}
+function fv2UpsertPendingConfirm_(list, entry) {
+  const others = (list || []).filter(e => e && e.productId !== entry.productId);
+  return [...others, { ...entry, status: entry.status || 'pending' }];
+}
+function fv2RemovePendingConfirm_(list, productId) {
+  return (list || []).filter(e => e && e.productId !== productId);
+}
+function fv2FindPendingConfirm_(list, productId) {
+  return (list || []).find(e => e && e.productId === productId) || null;
+}
+function fv2PendingNeedsSendCount_(list) {
+  return (list || []).filter(e => e && (e.status === 'pending' || e.status === 'failed')).length;
+}
+function fv2SerializePendingForStorage_(list) {
+  return (list || [])
+    .filter(e => e && (e.status === 'pending' || e.status === 'failed'))
+    .map(e => ({ ...e, status: 'pending', errorMsg: undefined }));
+}
+function fv2ParsePendingFromStorage_(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(e => e && e.productId).map(e => ({ ...e, status: 'pending', errorMsg: undefined }));
+  } catch (e) {
+    return [];
+  }
+}
+function fv2SortShelfExpiryRowsWithPending_(rows, pendingByProduct) {
+  const lookup = pendingByProduct || {};
+  const tierOf = row => {
+    const pending = lookup[row.productId];
+    if (!pending) return row.isRecorded ? 2 : 0;
+    return (pending.status === 'sent') ? 2 : 1;
+  };
+  const tiers = [[], [], []];
+  (rows || []).forEach(row => { tiers[tierOf(row)].push(row); });
+  tiers[0].sort((a, b) => (b.lastOrderDate || '').localeCompare(a.lastOrderDate || ''));
+  tiers[2].sort((a, b) => (a.currentExpiry || '').localeCompare(b.currentExpiry || ''));
+  return [...tiers[0], ...tiers[1], ...tiers[2]];
+}
+// ---- localStorage 讀寫（失敗一律退回不持久化，不拋錯擋住畫面）----
+function fv2LoadPendingFromStorage_(storeId, dateIso) {
+  try { return fv2ParsePendingFromStorage_(localStorage.getItem(fv2PendingStorageKey_(storeId, dateIso))); }
+  catch (e) { return []; }
+}
+function fv2SavePendingToStorage_(storeId, dateIso, list) {
+  try {
+    const serialized = fv2SerializePendingForStorage_(list);
+    const key = fv2PendingStorageKey_(storeId, dateIso);
+    if (serialized.length) localStorage.setItem(key, JSON.stringify(serialized));
+    else localStorage.removeItem(key); // 清空時直接移除，不留一個空陣列殘留
+  } catch (e) { /* 存不進去就算了，不影響這次畫面操作 */ }
+}
 
 // ---- 效期年月輸入正規化（手動輸入自由打字的退路，仍保留）----
 function fv2NormalizeExpiryInput_(raw) {
@@ -2236,6 +2345,17 @@ function fv2ApplyShelfExpiryFilter_(rows, filter) {
   if (filter === 'needcheck') return rows.filter(r => r.needsCheck);
   return rows;
 }
+// ---- 篩選＋保留已確認（分支8/9）：原本的 fv2ApplyShelfExpiryFilter_ 按 isRecorded 判斷「未
+// 記錄／已記錄」，但有 pendingEntry（已確認未送出／送出中／已送出／失敗）的項目不該因為切到
+// 「未記錄」分頁以外的篩選結果而被濾掉消失——使用者剛選完效期，預期還能在原本所在的分頁看到
+// 它變成確認中的樣子，不是立刻找不到。只在有 pendingEntry 時才破例保留，其餘情況跟原本篩選
+// 規則完全一致，不影響 fv2ApplyShelfExpiryFilter_ 本身（那支維持原樣，有自己的既有測試）。
+function fv2ApplyShelfExpiryFilterKeepPending_(rows, filter) {
+  const filtered = fv2ApplyShelfExpiryFilter_(rows, filter);
+  const filteredIds = new Set(filtered.map(r => r.productId));
+  const extra = (rows || []).filter(r => r.pendingEntry && !filteredIds.has(r.productId));
+  return [...filtered, ...extra];
+}
 // ---- 進度：已記錄／總數（分母不含已停進，跟主清單一致）----
 function fv2ShelfExpiryProgress_(rows) {
   const total = rows.length;
@@ -2298,51 +2418,155 @@ async function fv2ShelfExpirySubmitPayload_(payload) {
 }
 
 const FV2_DEFER_MS_ = 5000;
-const fv2ShelfExpiryQueue_ = fv2CreateDeferredQueue_(async (item) => {
-  const result = await fv2ShelfExpirySubmitPayload_(item.payload);
-  if (!result.ok) fv2Toast_(`「${item.label}」記錄效期失敗：${result.error}，請重新操作`, true);
-});
-let fv2ShelfExpiryPendingUndo_ = null; // { queueId, recordId }
+
+// ============================================================
+// 整批確認／整批送出（分支：feature/shelf-expiry-confirm-ui，2026-12-07）。
+// 取代原本「選一個送一個＋5秒延遲送出＋復原」的 fv2ShelfExpiryQueueRecord_：選年/月（或任何
+// 快選按鈕）現在只是「本機確認」，寫進 fv2ShelfExpiryPending_＋存一份到 localStorage（key含
+// 店家代號＋日期），完全不打 Worker；真正送出只在使用者按下面的「確認送出」才一次整批打出去。
+// 送出本身仍然原封不動沿用既有兩支函式：fv2ShelfExpiryPayload_ 組 payload、
+// fv2ShelfExpirySubmitPayload_ 打 keepalive fetch——不重寫送出邏輯核心，只是改成「什麼時候
+// 呼叫它」。原本的 fv2CreateDeferredQueue_／fv2ShelfExpiryQueue_（5秒延遲+撤銷）機制是為了
+// 「選了就立刻送出，但給5秒後悔機會」設計的，現在選擇本身不送出了，這個機制不再需要接在這裡；
+// fv2CreateDeferredQueue_ 這支泛用函式保留不動（沒有壞處，也不是這次改動的範圍），只是
+// shelf-expiry 這邊不再呼叫它。
+// ============================================================
+
+function fv2PersistPending_() {
+  fv2SavePendingToStorage_(FV2.currentStoreId, todayStr_(), fv2ShelfExpiryPending_);
+}
+
+// ---- 底部「已記錄：{產品} {年/月}」toast＋復原（bug7：改成本機取消確認，不是撤銷網路送出；
+// 沿用 main 既有 .bottombar 的 sticky+safe-area 手法，不是另外發明一套，見 CSS/HTML 註解）----
+let fv2ShelfExpiryUndoProductId_ = null;
+let fv2ShelfExpiryUndoHideTimer_ = null;
+function fv2UpdateShelfExpiryBottombarVisibility_() {
+  const undoHidden = document.getElementById('shelf-expiry-undo-bar').hidden;
+  const pendingHidden = document.getElementById('shelf-expiry-pending-bar').hidden;
+  document.getElementById('shelf-expiry-bottombar').hidden = undoHidden && pendingHidden;
+}
 function fv2HideUndoBar_() {
   document.getElementById('shelf-expiry-undo-bar').hidden = true;
-  fv2ShelfExpiryPendingUndo_ = null;
+  fv2ShelfExpiryUndoProductId_ = null;
+  if (fv2ShelfExpiryUndoHideTimer_) { clearTimeout(fv2ShelfExpiryUndoHideTimer_); fv2ShelfExpiryUndoHideTimer_ = null; }
+  fv2UpdateShelfExpiryBottombarVisibility_();
 }
-function fv2ShowUndoBar_(text, queueId, recordId) {
+function fv2ShowUndoBar_(text, productId) {
   document.getElementById('shelf-expiry-undo-text').textContent = text;
   document.getElementById('shelf-expiry-undo-bar').hidden = false;
-  fv2ShelfExpiryPendingUndo_ = { queueId, recordId };
-}
-// 排一筆延遲送出：連續記下一筆時，先把「上一筆還在等的」立刻送出（flushAll），不可讓兩筆
-// 都卡在等待視窗裡彼此蓋過——只保留「最新這一筆」可復原，之前排隊的視同使用者已經確認。
-function fv2ShelfExpiryQueueRecord_(productId, label, yearMonth, expiryKey, note, sourceOverride) {
-  fv2ShelfExpiryQueue_.flushAll();
-  const recordId = genRequestId_();
-  const payload = fv2ShelfExpiryPayload_({
-    recordId, storeId: FV2.currentStoreId, productId, expiryYearMonth: yearMonth,
-    source: sourceOverride || fv2ShelfExpirySource_, outOfStock: document.getElementById('shelf-expiry-manual-outofstock')?.checked || false,
-    note: note || '', recordDate: todayStr_(), sheetName: fv2ShelfExpirySheetName_(), expiryKey: expiryKey || '',
-  });
-  fv2ShelfExpiryExisting_.push({
-    recordId: payload.recordId, storeId: payload.storeId, productId, expiryYearMonth: yearMonth,
-    source: payload.source, recordDate: payload.recordDate, note: payload.note,
-    outOfStock: payload.outOfStock, expiryKey: payload.expiryKey,
-  });
-  fv2RenderShelfExpiryList_();
-  const qid = fv2ShelfExpiryQueue_.enqueue({ payload, label }, FV2_DEFER_MS_);
-  fv2ShowUndoBar_(`已記錄 ${label}　${yearMonth}`, qid, payload.recordId);
+  fv2ShelfExpiryUndoProductId_ = productId;
+  fv2UpdateShelfExpiryBottombarVisibility_();
+  if (fv2ShelfExpiryUndoHideTimer_) clearTimeout(fv2ShelfExpiryUndoHideTimer_);
+  // 單純淡出提示用的計時器，跟網路送出完全無關——時間到了只是把這條提示收掉，不會動到
+  // fv2ShelfExpiryPending_ 本身（那筆「已確認未送出」的狀態持續存在，直到使用者按確認送出或
+  // 直接點那一列的「點擊取消」）。
+  fv2ShelfExpiryUndoHideTimer_ = setTimeout(fv2HideUndoBar_, FV2_DEFER_MS_);
 }
 document.getElementById('shelf-expiry-undo-btn').addEventListener('click', () => {
-  if (!fv2ShelfExpiryPendingUndo_) return;
-  const undone = fv2ShelfExpiryQueue_.undo(fv2ShelfExpiryPendingUndo_.queueId);
-  if (undone) {
-    fv2ShelfExpiryExisting_ = fv2ShelfExpiryExisting_.filter(r => r.recordId !== fv2ShelfExpiryPendingUndo_.recordId);
-    fv2RenderShelfExpiryList_();
-  }
+  if (fv2ShelfExpiryUndoProductId_) fv2CancelPendingConfirm_(fv2ShelfExpiryUndoProductId_);
   fv2HideUndoBar_();
 });
-// 離開頁面/切背景都要立刻送出排隊中的資料，不可遺失。
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') fv2ShelfExpiryQueue_.flushAll(); });
-window.addEventListener('pagehide', () => fv2ShelfExpiryQueue_.flushAll());
+
+// ---- 選年/月（或任何快選按鈕）：只做本機確認，取代原本「選一個就送一個」的
+// fv2ShelfExpiryQueueRecord_。----
+function fv2ShelfExpiryConfirmPending_(productId, label, yearMonth, expiryKey, note, sourceOverride) {
+  const entry = {
+    productId, label, yearMonth, expiryKey: expiryKey || '', note: note || '',
+    source: sourceOverride || fv2ShelfExpirySource_,
+    outOfStock: document.getElementById('shelf-expiry-manual-outofstock')?.checked || false,
+    recordId: genRequestId_(), status: 'pending',
+  };
+  fv2ShelfExpiryPending_ = fv2UpsertPendingConfirm_(fv2ShelfExpiryPending_, entry);
+  fv2PersistPending_();
+  fv2RenderShelfExpiryList_();
+  fv2RenderShelfExpiryPendingBar_();
+  fv2ShowUndoBar_(`已記錄：${label}　${fv2PendingDisplayText_(entry)}`, productId);
+}
+// ---- 取消確認（再點一下已確認項目、或按復原）：只能取消還沒送出成功的（pending／failed），
+// sending／sent 不處理（已經在送或已經送成功，不該被這裡的「取消」影響）。----
+function fv2CancelPendingConfirm_(productId) {
+  const entry = fv2FindPendingConfirm_(fv2ShelfExpiryPending_, productId);
+  if (!entry || (entry.status !== 'pending' && entry.status !== 'failed')) return;
+  fv2ShelfExpiryPending_ = fv2RemovePendingConfirm_(fv2ShelfExpiryPending_, productId);
+  fv2PersistPending_();
+  if (fv2ShelfExpiryUndoProductId_ === productId) fv2HideUndoBar_();
+  fv2RenderShelfExpiryList_();
+  fv2RenderShelfExpiryPendingBar_();
+}
+// ---- 送出單一筆（整批送出跟單筆重試共用，不是兩套邏輯）：沿用既有 fv2ShelfExpiryPayload_／
+// fv2ShelfExpirySubmitPayload_，recordId 固定用 entry 上既有那個（重試不會變成新的一筆，跟
+// 原本 genRequestId_ 冪等設計一致）。成功後把這筆併進 fv2ShelfExpiryExisting_，讓「目前有效的
+// 效期」「該檢查」等既有判斷立刻反映最新狀態，不用等重新整理頁面重新抓一次 /shelf-expiry。----
+async function fv2ShelfExpirySubmitOne_(entry) {
+  entry.status = 'sending';
+  fv2RenderShelfExpiryList_();
+  const payload = fv2ShelfExpiryPayload_({
+    recordId: entry.recordId, storeId: FV2.currentStoreId, productId: entry.productId,
+    expiryYearMonth: entry.yearMonth, source: entry.source, outOfStock: entry.outOfStock,
+    note: entry.note, recordDate: todayStr_(), sheetName: fv2ShelfExpirySheetName_(), expiryKey: entry.expiryKey,
+  });
+  const result = await fv2ShelfExpirySubmitPayload_(payload);
+  if (result.ok) {
+    entry.status = 'sent';
+    fv2ShelfExpiryExisting_.push({
+      recordId: payload.recordId, storeId: payload.storeId, productId: entry.productId,
+      expiryYearMonth: entry.yearMonth, source: payload.source, recordDate: payload.recordDate,
+      note: payload.note, outOfStock: payload.outOfStock, expiryKey: payload.expiryKey,
+    });
+  } else {
+    entry.status = 'failed';
+    entry.errorMsg = result.error;
+  }
+  return result.ok;
+}
+// ---- 單筆重試（失敗項目點「送出失敗…點擊重試」）----
+async function fv2RetryPendingConfirmOne_(productId) {
+  const entry = fv2FindPendingConfirm_(fv2ShelfExpiryPending_, productId);
+  if (!entry || entry.status !== 'failed') return;
+  const ok = await fv2ShelfExpirySubmitOne_(entry);
+  fv2PersistPending_();
+  fv2RenderShelfExpiryList_();
+  fv2RenderShelfExpiryPendingBar_();
+  fv2Toast_(ok ? `「${entry.label}」重新送出成功` : `「${entry.label}」仍然送出失敗：${entry.errorMsg}`, !ok);
+}
+// ---- 「確認送出」：一次把所有 pending／failed 項目送出，不是選一個送一個。----
+async function fv2ShelfExpirySubmitAllPending_() {
+  const targets = fv2ShelfExpiryPending_.filter(e => e.status === 'pending' || e.status === 'failed');
+  if (!targets.length) return;
+  const btn = document.getElementById('shelf-expiry-submit-btn');
+  btn.disabled = true;
+  const results = await Promise.all(targets.map(entry => fv2ShelfExpirySubmitOne_(entry)));
+  btn.disabled = false;
+  fv2PersistPending_();
+  fv2RenderShelfExpiryList_();
+  fv2RenderShelfExpiryPendingBar_();
+  const succeeded = results.filter(Boolean).length;
+  const failed = results.length - succeeded;
+  if (failed > 0) fv2Toast_(`送出完成：成功 ${succeeded} 筆，失敗 ${failed} 筆，請重試失敗項目`, true);
+  else fv2Toast_(`已送出 ${succeeded} 筆店端效期記錄`);
+}
+document.getElementById('shelf-expiry-submit-btn').addEventListener('click', fv2ShelfExpirySubmitAllPending_);
+document.addEventListener('click', (e) => {
+  const cancelBtn = e.target.closest('[data-cancel-pending]');
+  if (cancelBtn) { fv2CancelPendingConfirm_(cancelBtn.dataset.cancelPending); return; }
+  const retryBtn = e.target.closest('[data-retry-pending]');
+  if (retryBtn) { fv2RetryPendingConfirmOne_(retryBtn.dataset.retryPending); return; }
+});
+// ---- 底部「已確認 N 項，尚未送出」條：N 由 pendingNeedsSendCount 算（pending／failed才算，
+// sending／sent不算，跟畫面上文字「尚未送出」語意一致）。----
+function fv2RenderShelfExpiryPendingBar_() {
+  const count = fv2PendingNeedsSendCount_(fv2ShelfExpiryPending_);
+  const bar = document.getElementById('shelf-expiry-pending-bar');
+  bar.hidden = count === 0;
+  if (count > 0) document.getElementById('shelf-expiry-pending-text').textContent = `已確認 ${count} 項，尚未送出`;
+  fv2UpdateShelfExpiryBottombarVisibility_();
+}
+// ---- 離開畫面／切店家時若還有未送出項目要提醒（不是自動送出，留著讓使用者自己決定）----
+function fv2ShelfExpiryConfirmLeaveIfPending_() {
+  const count = fv2PendingNeedsSendCount_(fv2ShelfExpiryPending_);
+  if (count === 0) return true;
+  return confirm(`還有 ${count} 項已確認但尚未送出的效期記錄，確定要離開嗎？（這些記錄還留在本機，下次回到這家店會看到）`);
+}
 
 // ---- 標準／緊湊檢視切換（localStorage，一律 try/catch） ----
 function fv2ShelfExpiryGetViewMode_() {
@@ -2370,10 +2594,41 @@ function fv2FormatLastRecordMeta_(lastRecord) {
   const dateText = m ? `${Number(m[1])}/${Number(m[2])}` : '';
   return [lastRecord.source || '', dateText].filter(Boolean).join('・');
 }
-// ---- 每列的效期快選按鈕：今天已記錄顯示✓（點了＝指定目前批次，走同一套延遲送出）；今天
-// 沒記但之前記過，第一顆是「上次 YY/MM」（點了＝跟上次一樣，來源強制實看）；再從效期庫挑
-// 剩餘未過期批次補滿最多3顆，其餘收進「其他」（展開手動輸入面板）。----
+// ---- 整批確認（分支8/9）：把 fv2ShelfExpiryPending_ 轉成 { productId: entry } 查表 ----
+function fv2PendingByProduct_() {
+  const map = {};
+  fv2ShelfExpiryPending_.forEach(e => { if (e && e.productId) map[e.productId] = e; });
+  return map;
+}
+// 把 pendingEntry 疊到每一列上。2026-12-07 修正：isRecorded 完全不覆蓋，維持 server 真實狀態
+// （progress bar／群組「已記錄 a／N」聚合數都該反映真的送出去了沒）；要讓「已確認／已送出」
+// 的項目在原本所在的篩選分頁（通常是「未記錄」）不被濾掉、又能沉到清單最下面，靠另外兩個
+// 機制處理，不是改 isRecorded：篩選用 fv2ApplyShelfExpiryFilterKeepPending_（filter結果之外，
+// 只要有 pendingEntry 就一律保留），排序用 fv2SortShelfExpiryRowsWithPending_（獨立判斷
+// pendingEntry 存在與否，不吃 isRecorded）。這樣才真的解決 bug(8)「已記錄立刻消失」的症狀，
+// 不是把觸發點從「送出」換成「確認」而已。
+function fv2AttachPendingToRows_(rows, pendingByProduct) {
+  return (rows || []).map(row => ({ ...row, pendingEntry: pendingByProduct[row.productId] || null }));
+}
+// ---- 每列的效期快選按鈕：有 pending（已確認未送出／送出中／已送出／失敗）優先顯示對應狀態；
+// 否則今天已記錄顯示✓（點了＝指定目前批次，進pending等整批送出）；今天沒記但之前記過，第一顆
+// 是「上次 YY/MM」（點了＝跟上次一樣，來源強制實看）；再從效期庫挑剩餘未過期批次補滿最多3顆，
+// 其餘收進「其他」（展開手動輸入面板）。----
+function fv2PendingDisplayText_(entry) {
+  const norm = fv2NormalizeExpiryInput_(entry.yearMonth);
+  return norm.ok ? norm.displayText : entry.yearMonth;
+}
 function fv2ShelfRowExpiryButtonsHtml_(row, label) {
+  const pending = row.pendingEntry;
+  if (pending) {
+    const text = fv2PendingDisplayText_(pending);
+    if (pending.status === 'sent') return `<span class="tag shelf-sent-tag">已送出 ${escapeHtml_(text)}</span>`;
+    if (pending.status === 'sending') return `<span class="tag">送出中…</span>`;
+    if (pending.status === 'failed') {
+      return `<button type="button" class="btn shelf-failed-btn" data-retry-pending="${escapeHtml_(row.productId)}">送出失敗：${escapeHtml_(pending.errorMsg || '未知錯誤')}（點擊重試）</button>`;
+    }
+    return `<button type="button" class="btn shelf-pending-btn" data-cancel-pending="${escapeHtml_(row.productId)}">✓ 已確認（未送出）${escapeHtml_(text)}　點擊取消</button>`;
+  }
   if (row.isRecorded) {
     const norm = fv2NormalizeExpiryInput_(row.currentExpiry);
     const text = norm.ok ? norm.displayText : row.currentExpiry;
@@ -2395,13 +2650,18 @@ function fv2ShelfRowExpiryButtonsHtml_(row, label) {
 }
 function fv2ShelfRowHtml_(row) {
   const label = fv2ProductDisplayLabel_(row.productName, row.feature);
-  return `<div class="card shelf-row" data-row-product="${escapeHtml_(row.productId)}">
+  const pending = row.pendingEntry;
+  // 藍框只給「已確認未送出／送出中／失敗」三種還需要使用者關注的狀態；已送出成功的沿用一般
+  // 卡片樣式＋文字標示即可，不需要再搶視覺焦點（見 bug8：藍框是「已確認（未送出）」專屬視覺）。
+  const pendingCls = (pending && pending.status !== 'sent') ? ' pending-confirm' : '';
+  return `<div class="card shelf-row${pendingCls}" data-row-product="${escapeHtml_(row.productId)}">
     <div class="store-meta" style="display:flex;align-items:center;gap:var(--sr-space-3)">${fv2ProductPhotoHtml_(row.productId)}<b>${escapeHtml_(label)}</b>${row.isNearExpiry ? ' <span class="tag warn">快到期</span>' : ''}${row.needsCheck ? ' <span class="tag warn">該檢查</span>' : ''}</div>
     <div class="btn-row" style="margin-top:var(--sr-space-3);flex-wrap:wrap">${fv2ShelfRowExpiryButtonsHtml_(row, label)}</div>
   </div>`;
 }
 function fv2ShelfGroupHtml_(group, filter, todayIso) {
-  const members = group.members.map(m => {
+  const pendingByProduct = fv2PendingByProduct_();
+  const members = fv2AttachPendingToRows_(group.members.map(m => {
     const current = fv2PickCurrentShelfExpiryRecords_(fv2ShelfExpiryExisting_)[m.productId] || null;
     return {
       productId: m.productId, productName: m.productName, feature: m.feature || '',
@@ -2411,11 +2671,11 @@ function fv2ShelfGroupHtml_(group, filter, todayIso) {
       isNearExpiry: current ? fv2IsNearExpiry_(current.expiryYearMonth, todayIso) : false,
       needsCheck: fv2NeedsExpiryReminder_(fv2ShelfExpiryOrders_, fv2ShelfExpiryReturns_, fv2ShelfExpiryExisting_, m.productId, todayIso),
     };
-  });
+  }), pendingByProduct);
   const done = members.filter(m => m.isRecorded).length;
   // 使用者決定：群組一旦符合篩選就展開，裡面永遠顯示全部成員，不受篩選影響；聚合數
   // （已記錄 a／N）也用全部成員計算，兩者本來就是同一份 members，不是篩選後的子集。
-  const matches = fv2ApplyShelfExpiryFilter_(members, filter);
+  const matches = fv2ApplyShelfExpiryFilterKeepPending_(members, filter);
   if (!matches.length) return '';
   return `<details class="card">
     <summary class="store-meta"><b>${escapeHtml_(group.name)}</b>　${members.length} 個包裝・已記錄 ${done}／${members.length}</summary>
@@ -2425,16 +2685,26 @@ function fv2ShelfGroupHtml_(group, filter, todayIso) {
 function fv2RenderRowList_(elId, rows, filter, todayIso, allowGroup) {
   const el = document.getElementById(elId);
   if (!rows.length) { el.innerHTML = '<div class="center-note">沒有符合的產品</div>'; return; }
-  // 「該檢查」依最近叫貨時間排序（最久沒叫貨、最需要檢查的排前面）；其他篩選維持原有順序不動。
-  const orderedRows = filter === 'needcheck'
+  const pendingByProduct = fv2PendingByProduct_();
+  // 「該檢查」依最近叫貨時間排序（最久沒叫貨、最需要檢查的排前面）；其他篩選套用三層排序
+  // （未確認／已確認未送出／已送出或已記錄，見 fv2SortShelfExpiryRowsWithPending_）——分組清單
+  // （allowGroup=true，主清單走這條）原本完全沒排序，group 的顯示順序只是跟著 orderedRows
+  // 第一次出現該品名的位置；這裡先排好 orderedRows 再分組，同品名群組會跟著「組內第一個成員」
+  // 的排序結果定位，混合層級的群組（例如同品名裡一罐已確認一罐未確認）仍會被放在較前面那個
+  // 成員的位置，這是已知的簡化取捨，不影響群組內部每個成員各自正確顯示自己的狀態。
+  const needsCheckSorted = filter === 'needcheck'
     ? rows.slice().sort((a, b) => (a.lastOrderDate || '').localeCompare(b.lastOrderDate || ''))
-    : rows;
-  if (!allowGroup) { el.innerHTML = fv2SortShelfExpiryRows_(fv2ApplyShelfExpiryFilter_(orderedRows, filter)).map(fv2ShelfRowHtml_).join(''); return; }
+    : fv2SortShelfExpiryRowsWithPending_(rows, pendingByProduct);
+  const orderedRows = needsCheckSorted;
+  if (!allowGroup) {
+    el.innerHTML = fv2ApplyShelfExpiryFilterKeepPending_(orderedRows, filter).map(fv2ShelfRowHtml_).join('');
+    return;
+  }
   const grouped = fv2GroupProductsByName_(orderedRows.map(r => ({ productId: r.productId, productName: r.productName, feature: r.feature })));
   const html = grouped.map(g => {
     if (g.type === 'single') {
       const row = orderedRows.find(r => r.productId === g.row.productId);
-      const visible = fv2ApplyShelfExpiryFilter_([row], filter);
+      const visible = fv2ApplyShelfExpiryFilterKeepPending_([row], filter);
       return visible.length ? fv2ShelfRowHtml_(row) : '';
     }
     return fv2ShelfGroupHtml_(g, filter, todayIso);
@@ -2447,9 +2717,15 @@ function fv2RenderRowList_(elId, rows, filter, todayIso, allowGroup) {
 function fv2RenderShelfExpiryList_() {
   try {
     const todayIso = todayStr_();
-    const { active, discontinued, others } = fv2BuildShelfExpiryRows_(
+    const pendingByProduct = fv2PendingByProduct_();
+    const built = fv2BuildShelfExpiryRows_(
       fv2ShelfExpiryProductCatalog_, fv2ShelfExpiryOrders_, fv2ShelfExpiryReturns_, fv2ShelfExpiryExisting_, todayIso
     );
+    // 把「已確認（未送出／送出中／已送出／失敗）」疊到在架清單上——已停進／其他產品區不會有
+    // pending 項目（手動輸入面板不會對已停進產品開放），不需要疊加。
+    const active = fv2AttachPendingToRows_(built.active, pendingByProduct);
+    const discontinued = built.discontinued;
+    const others = built.others;
     const progress = fv2ShelfExpiryProgress_(active);
     document.getElementById('shelf-expiry-progress-text').textContent = `已記錄 ${progress.done}／${progress.total}`;
     document.getElementById('shelf-expiry-progress-fill').style.width = progress.pct + '%';
@@ -2506,7 +2782,7 @@ document.getElementById('shelf-expiry-manual-source-chips')?.addEventListener('c
 document.addEventListener('click', (e) => {
   const quickBtn = e.target.closest('[data-quick-expiry]');
   if (quickBtn) {
-    fv2ShelfExpiryQueueRecord_(quickBtn.dataset.quickExpiry, fv2ProductLabelFromRow_(quickBtn.dataset.quickExpiry), quickBtn.dataset.yearMonth, quickBtn.dataset.expiryKey, '');
+    fv2ShelfExpiryConfirmPending_(quickBtn.dataset.quickExpiry, fv2ProductLabelFromRow_(quickBtn.dataset.quickExpiry), quickBtn.dataset.yearMonth, quickBtn.dataset.expiryKey, '');
     return;
   }
   // 「上次」按鈕：今天還沒記但之前記過，點了＝跟上次一樣，來源一律強制「實看」（不套用目前
@@ -2514,7 +2790,7 @@ document.addEventListener('click', (e) => {
   const sameAsLastBtn = e.target.closest('[data-same-as-last]');
   if (sameAsLastBtn) {
     const pid = sameAsLastBtn.dataset.sameAsLast;
-    fv2ShelfExpiryQueueRecord_(pid, fv2ProductLabelFromRow_(pid), sameAsLastBtn.dataset.yearMonth, '', '跟上次一樣', '實看');
+    fv2ShelfExpiryConfirmPending_(pid, fv2ProductLabelFromRow_(pid), sameAsLastBtn.dataset.yearMonth, '', '跟上次一樣', '實看');
     return;
   }
   const confirmBtn = e.target.closest('[data-confirm-batch]');
@@ -2522,7 +2798,7 @@ document.addEventListener('click', (e) => {
     const pid = confirmBtn.dataset.confirmBatch;
     const current = fv2PickCurrentShelfExpiryRecords_(fv2ShelfExpiryExisting_)[pid];
     if (!current) return;
-    fv2ShelfExpiryQueueRecord_(pid, fv2ProductLabelFromRow_(pid), current.expiryYearMonth, current.expiryKey, '指定目前批次');
+    fv2ShelfExpiryConfirmPending_(pid, fv2ProductLabelFromRow_(pid), current.expiryYearMonth, current.expiryKey, '指定目前批次');
     return;
   }
   const manualBtn = e.target.closest('[data-manual-expiry]');
@@ -2584,7 +2860,7 @@ document.getElementById('shelf-expiry-manual-confirm-btn').addEventListener('cli
   if (!yearMonth || !fv2ManualPanelProductId_) return;
   const label = document.getElementById('shelf-expiry-manual-product-label').textContent;
   const note = document.getElementById('shelf-expiry-manual-note').value.trim();
-  fv2ShelfExpiryQueueRecord_(fv2ManualPanelProductId_, label, yearMonth, '', note);
+  fv2ShelfExpiryConfirmPending_(fv2ManualPanelProductId_, label, yearMonth, '', note);
   fv2CloseManualPanel_();
 });
 
@@ -2694,6 +2970,9 @@ function fv2OpenShelfExpiry_(storeId) {
   if (!storeId) return;
   const { ph } = fv2StoreMeta_(storeId);
   if (!ph) { fv2Toast_('找不到這家店的 Customer_ID，無法記錄店端效期', true); return; }
+  // 切換到「不同一家店」的店端效期畫面時，若目前這家店還有已確認未送出的項目，要先提醒——
+  // 這些項目安全留在 localStorage（換回這家店還能看到），但使用者可能沒意識到自己還沒送出。
+  if (storeId !== fv2ShelfExpiryLastStoreId_ && fv2ShelfExpiryLastStoreId_ && !fv2ShelfExpiryConfirmLeaveIfPending_()) return;
   const current = document.querySelector('.screen.active');
   if (current && current.dataset.screen !== 'shelf-expiry') fv2ShelfExpiryReturnScreen_ = current.dataset.screen;
   FV2.currentStoreId = storeId;
@@ -2704,7 +2983,7 @@ function fv2OpenShelfExpiry_(storeId) {
   if (storeId !== fv2ShelfExpiryLastStoreId_) fv2RenderShelfExpiryData_(storeId);
 }
 document.getElementById('shelf-expiry-back').addEventListener('click', () => {
-  fv2ShelfExpiryQueue_.flushAll(); // 離開畫面立刻送出排隊中的資料，不可遺失
+  if (!fv2ShelfExpiryConfirmLeaveIfPending_()) return;
   fv2HideUndoBar_();
   fv2StopScan_();
   showScreen(fv2ShelfExpiryReturnScreen_ || '1-home');
@@ -2713,6 +2992,11 @@ document.getElementById('shelf-expiry-back').addEventListener('click', () => {
 async function fv2RenderShelfExpiryData_(storeId) {
   fv2ShelfExpiryLastStoreId_ = storeId;
   fv2ShelfExpiryOrders_ = []; fv2ShelfExpiryReturns_ = []; fv2ShelfExpiryExisting_ = [];
+  // 換店/重進畫面：讀回「這家店＋今天」上次留下的已確認未送出清單（重新整理/切頁不會丟失），
+  // 不是每次都從空清單開始；上一家店殘留的 undo 提示也要收掉，不然會顯示錯的店名。
+  fv2ShelfExpiryPending_ = fv2LoadPendingFromStorage_(storeId, todayStr_());
+  fv2HideUndoBar_();
+  fv2RenderShelfExpiryPendingBar_();
   document.getElementById('shelf-expiry-list').innerHTML = '<div class="center-note">讀取中…</div>';
   try {
     const catalogP = fv2ShelfExpiryProductCatalog_ ? Promise.resolve(fv2ShelfExpiryProductCatalog_)
