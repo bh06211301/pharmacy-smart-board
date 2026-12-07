@@ -2715,10 +2715,24 @@ function setTodayOtherText_(id, val) {
   row.otherPurposeText = val;
   scheduleTodayPlanSave_(800);
 }
+// 2026-12-07 根因修正：手機（尤其 iOS）原生 <input type="time"> 常見陷阱——使用者只滑「時」
+// 「分」兩個分段，沒碰到「上午/下午」分段時，上午/下午會沿用輸入框原本的值（例如預設出發時間
+// 13:30＝下午1:30，之後只把時分改成11:35想設上午，上午/下午分段卻還停在下午，實際送出的字串
+// 是23:35）。瀏覽器回傳的 value 本身沒有錯（就是畫面顯示的那個時間），所以程式邏輯端沒辦法
+// 分辨「使用者真的要半夜出發」跟「上午/下午按反」，只能在存檔前用「正常上班時段」這個業務假設
+// 擋一道：凌晨/深夜(05:00前、22:00後)出發對藥局業務幾乎不可能發生，一律用 toast 強提醒使用者
+// 自己確認，而不是沿用舊的「靜默套用→一路往下累加成一整天都錯」的行為——真的要設這種時段
+// （極少見），使用者看到提醒後還是可以再設一次，不擋輸入本身。
+const DEPART_TIME_SANE_MIN_ = 5 * 60;   // 05:00
+const DEPART_TIME_SANE_MAX_ = 22 * 60;  // 22:00
 function setDepartTime_(val) {
   const m = String(val || '').match(/^(\d{1,2}):(\d{2})$/);
   if (!m) return;
-  departMin = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  const min = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  if (min < DEPART_TIME_SANE_MIN_ || min > DEPART_TIME_SANE_MAX_) {
+    toast(`出發時間設成 ${fmtMin(min)}，不是平常的上班時段——如果是上午/下午按反了，請重新設一次`, 5000);
+  }
+  departMin = min;
   recomputeTodayListTimes_();
   savePlanState(); // 出發時間存在 KV plan:{date}（跟 region 同一個 key），不是今日行程表的欄位
 }
