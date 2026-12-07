@@ -53,6 +53,23 @@ export function timeSpeech_(hhmm) {
   return `${period}${h12}點${min ? min + '分' : ''}`;
 }
 
+// demo=1 用的寫死假資料（給 worker.js 在不想碰試算表時直接套用）：4 站，第一站已完成（驗證
+// 「跑完的站不唸」），其餘待去各自示範送貨／對帳／老爸帳＋待追蹤＋目的備註＋店家規則四種情境。
+export const DEMO_BRIEF_INPUT_ = {
+  rows: [
+    { storeId: 'DEMO1', name: '牧風藥局', types: [], purposes: ['例行拜訪'], arrival: '13:50', status: '完成', autoTask: '', purposeNote: '', amount: '' },
+    { storeId: 'DEMO2', name: '熊羽健保藥局', types: ['送貨'], purposes: ['送貨'], arrival: '14:05', status: '待去', autoTask: '送貨 $3,200', purposeNote: '', amount: '3200' },
+    { storeId: 'DEMO3', name: '松江健保藥局', types: ['寄賣對帳'], purposes: ['對帳請款'], arrival: '14:40', status: '待去', autoTask: '對帳 3 張 $28,450', purposeNote: '帶新品試用包', amount: '' },
+    { storeId: 'DEMO4', name: '仁愛藥局', types: [], purposes: ['例行拜訪'], arrival: '15:20', status: '待去', autoTask: '帳單還老爸', purposeNote: '', amount: '' },
+  ],
+  followups: [
+    { storeId: 'DEMO2', item: '確認退貨' },
+  ],
+  rules: {
+    DEMO4: { status: '提醒', rules: ['拜訪前先打電話'] },
+  },
+};
+
 function ordinal_(i) { return ORDINALS_[i] || String(i + 1); }
 
 function joinZh_(items) {
@@ -65,7 +82,7 @@ function endSentence_(s) {
   return t ? t + '。' : '';
 }
 
-export function buildDepartureBrief_({ date, rows, followups, rules, mode }) {
+export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo }) {
   const m = BRIEF_MODES_.includes(mode) ? mode : 'all';
   const all = Array.isArray(rows) ? rows : [];
   const pending = all.filter(r => DONE_STATUSES_.indexOf(r.status || '待去') < 0);
@@ -101,10 +118,11 @@ export function buildDepartureBrief_({ date, rows, followups, rules, mode }) {
     };
   });
 
-  const text = m === 'next' ? renderNextText_(stops, all.length)
+  const rawText = m === 'next' ? renderNextText_(stops, all.length)
     : m === 'bring' ? renderBringText_(stops, all.length)
     : renderBriefText_(stops, all.length);
-  return { date, mode: m, total: all.length, remaining: stops.length, stops, text };
+  const text = demo ? '這是測試資料。\n' + rawText : rawText;
+  return { date, mode: m, demo: !!demo, total: all.length, remaining: stops.length, stops, text };
 }
 
 function emptyText_(stops, total) {
