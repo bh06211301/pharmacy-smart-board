@@ -1,7 +1,7 @@
 // CarPlay 出發清單（departure-brief-logic.js）單元測試。執行：node tools/test-departure-brief.mjs
-// 2026-12-07 v2：口語版＋mode（all/next/bring）。
+// 2026-12-07 v2：口語版＋mode（all/next/bring）。2026-12-07 晚再補：demo 模式（DEMO_BRIEF_INPUT_）。
 import assert from 'node:assert/strict';
-import { buildDepartureBrief_, timeSpeech_, speechify_ } from '../departure-brief-logic.js';
+import { buildDepartureBrief_, timeSpeech_, speechify_, DEMO_BRIEF_INPUT_ } from '../departure-brief-logic.js';
 
 const row = (o) => ({ storeId: '', name: '', types: [], purposes: [], autoTask: '', purposeNote: '', amount: '', arrival: '', status: '待去', ...o });
 const b = (rows, extra = {}) => buildDepartureBrief_({ date: '2026-12-07', rows, followups: [], rules: {}, ...extra });
@@ -61,5 +61,25 @@ assert.match(bring, /第一站是熊羽健保藥局，預計下午2點5分到。
 
 // 不認得的 mode → all
 assert.equal(b(kw, { mode: 'xxx' }).mode, 'all');
+
+// demo 模式：第一站（牧風）已完成不唸，熊羽/松江/仁愛送貨／對帳／老爸＋待追蹤／目的備註／店家規則齊全
+const demoAll = buildDepartureBrief_({ date: '2026-12-07', ...DEMO_BRIEF_INPUT_, mode: 'all', demo: true });
+console.log('[demo/all]\n' + demoAll.text + '\n');
+assert.equal(demoAll.demo, true);
+assert.equal(demoAll.remaining, 3);
+assert.match(demoAll.text, /^這是測試資料。\n今天還剩3站。/);
+assert.ok(!demoAll.text.includes('牧風'), 'demo 第一站已完成，不該出現在清單');
+assert.match(demoAll.text, /記得帶熊羽要送的貨，3200元、松江的對帳單、仁愛要給老爸的帳，還有松江那邊要帶新品試用包。/);
+assert.match(demoAll.text, /第一站熊羽健保藥局，預計下午2點5分到。送貨 3200元。還要追蹤確認退貨。/);
+assert.match(demoAll.text, /第二站松江健保藥局，預計下午2點40分到。對帳 3 張 28450元。帶新品試用包。/);
+assert.match(demoAll.text, /第三站仁愛藥局.*帳單還老爸。提醒你，拜訪前先打電話。/);
+
+const demoNext = buildDepartureBrief_({ date: '2026-12-07', ...DEMO_BRIEF_INPUT_, mode: 'next', demo: true });
+console.log('[demo/next]\n' + demoNext.text + '\n');
+assert.match(demoNext.text, /^這是測試資料。\n下一站，熊羽健保藥局，預計下午2點5分到/);
+
+const demoBring = buildDepartureBrief_({ date: '2026-12-07', ...DEMO_BRIEF_INPUT_, mode: 'bring', demo: true });
+console.log('[demo/bring]\n' + demoBring.text + '\n');
+assert.match(demoBring.text, /^這是測試資料。\n今天還剩3站。\n出門前確認一下，要帶熊羽要送的貨/);
 
 console.log('test-departure-brief: all passed');

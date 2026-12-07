@@ -40,7 +40,7 @@ import {
 } from './funnel-undo-logic.js';
 import { runFunnelCreateCustomer_ } from './funnel-create-customer-logic.js';
 import { runFieldCreateCustomer_ } from './field-create-customer-logic.js';
-import { buildDepartureBrief_ } from './departure-brief-logic.js';
+import { buildDepartureBrief_, DEMO_BRIEF_INPUT_ } from './departure-brief-logic.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_MODEL_PRO = 'gemini-3.5-flash-lite';
@@ -3510,6 +3510,18 @@ async function handleDepartureBrief(request, env, ctx) {
   const url = new URL(request.url);
   const date = url.searchParams.get('date') || todayIsoTaipei_();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'date 格式要 YYYY-MM-DD' }, 400);
+  const mode = url.searchParams.get('mode') || 'all';
+
+  // demo=1：不碰試算表，直接用 departure-brief-logic.js 的 DEMO_BRIEF_INPUT_ 寫死假資料——
+  // 捷徑在正式環境測試文字/語音稿時用，不會也不可能命中真的今日行程。
+  if (url.searchParams.get('demo') === '1') {
+    const brief = buildDepartureBrief_({ date, ...DEMO_BRIEF_INPUT_, mode, demo: true });
+    if (url.searchParams.get('format') === 'text') {
+      return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
+    }
+    return json({ ok: true, ...brief });
+  }
+
   const cacheMeta = { oldest: Infinity };
   const [planRows, followupRows, ruleRows] = await Promise.all([
     fetchTodayPlanRows_(env, ctx, cacheMeta),
@@ -3529,7 +3541,7 @@ async function handleDepartureBrief(request, env, ctx) {
     const r = evalRuleStatus(ruleRows, id, planDate);
     if (r.status !== '可以去' && r.rules.length) rules[id] = r;
   });
-  const brief = buildDepartureBrief_({ date, rows, followups, rules, mode: url.searchParams.get('mode') || 'all' });
+  const brief = buildDepartureBrief_({ date, rows, followups, rules, mode });
   if (url.searchParams.get('format') === 'text') {
     return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
   }
