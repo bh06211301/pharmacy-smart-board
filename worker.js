@@ -343,6 +343,7 @@ async function routeRequest_(request, env, ctx, path) {
 
       // ★ CarPlay 出發清單（2026-12-07）：iPhone 捷徑連上 CarPlay 時呼叫，純讀取。
       // ?date=YYYY-MM-DD 可省略（預設台北今天）；?format=text 直接回純文字給捷徑顯示通知／Siri 唸。
+      // ?mode=next 只講下一站（CarPlay 每次上車）；?mode=bring 只講要帶的東西（離開公司）；不帶＝全部。
       // 受保護路由（X-Access-Key），不在白名單，捷徑的「取得 URL 內容」要加這個標頭。
       if (path === '/api/departure-brief' && request.method === 'GET') {
         return await handleDepartureBrief(request, env, ctx);
@@ -3528,7 +3529,7 @@ async function handleDepartureBrief(request, env, ctx) {
     const r = evalRuleStatus(ruleRows, id, planDate);
     if (r.status !== '可以去' && r.rules.length) rules[id] = r;
   });
-  const brief = buildDepartureBrief_({ date, rows, followups, rules });
+  const brief = buildDepartureBrief_({ date, rows, followups, rules, mode: url.searchParams.get('mode') || 'all' });
   if (url.searchParams.get('format') === 'text') {
     return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
   }

@@ -1,44 +1,65 @@
 // CarPlay 出發清單（departure-brief-logic.js）單元測試。執行：node tools/test-departure-brief.mjs
+// 2026-12-07 v2：口語版＋mode（all/next/bring）。
 import assert from 'node:assert/strict';
-import { buildDepartureBrief_ } from '../departure-brief-logic.js';
+import { buildDepartureBrief_, timeSpeech_, speechify_ } from '../departure-brief-logic.js';
 
 const row = (o) => ({ storeId: '', name: '', types: [], purposes: [], autoTask: '', purposeNote: '', amount: '', arrival: '', status: '待去', ...o });
+const b = (rows, extra = {}) => buildDepartureBrief_({ date: '2026-12-07', rows, followups: [], rules: {}, ...extra });
 
-// 1. 沒排清單
-assert.equal(buildDepartureBrief_({ date: '2026-12-07', rows: [], followups: [], rules: {} }).text, '今天還沒有排今日清單。');
+// 小工具
+assert.equal(timeSpeech_('16:22'), '下午4點22分');
+assert.equal(timeSpeech_('13:30'), '下午1點30分');
+assert.equal(timeSpeech_('12:00'), '中午12點');
+assert.equal(timeSpeech_('04:22'), '凌晨4點22分');
+assert.equal(timeSpeech_(''), '');
+assert.equal(speechify_('對帳 3 張 $28,450'), '對帳 3 張 28450元');
 
-// 2. 全部做完
-assert.match(buildDepartureBrief_({ date: 'd', rows: [row({ name: 'A藥局', status: '完成' })], followups: [], rules: {} }).text, /都跑完了/);
+// 空清單／全部完成（三個 mode 都一樣）
+for (const mode of ['all', 'next', 'bring']) {
+  assert.equal(b([], { mode }).text, '今天還沒有排今日清單。');
+  assert.equal(b([row({ name: 'A', status: '完成' })], { mode }).text, '今天1站都跑完了，收工！');
+}
 
-// 3. 一般情境
+// 使用者實際情境：只剩光唯一站，例行拜訪，沒有要做的事
+const kw = [row({ name: '牧風藥局', status: '完成' }), row({ storeId: 'C050', name: '光唯藥局', purposes: ['例行拜訪'], arrival: '16:22' })];
+const all1 = b(kw).text;
+console.log('[all/光唯]\n' + all1 + '\n');
+assert.equal(all1, '今天還剩1站。\n第一站光唯藥局，預計下午4點22分到，這次是例行拜訪。\n就這些，路上小心。');
+assert.ok(!/[｜（）]|\d\.\s/.test(all1), '口語版不能出現條列符號');
+assert.equal(b(kw, { mode: 'next' }).text, '下一站，光唯藥局，預計下午4點22分到，這次是例行拜訪。\n這是今天最後一站了。');
+assert.equal(b(kw, { mode: 'bring' }).text, '今天還剩1站。\n今天不用特別帶東西。\n第一站是光唯藥局，預計下午4點22分到。');
+
+// 多站情境
 const rows = [
-  row({ storeId: 'C001', name: '熊羽藥局', status: '完成' }),
   row({ storeId: 'C127', name: '熊羽健保藥局', types: ['客戶', '送貨'], purposes: ['送貨'], amount: '3200', arrival: '14:05', autoTask: '送貨 $3,200' }),
-  row({ storeId: 'C034', name: '松江健保藥局', types: ['客戶', '寄賣對帳'], purposes: ['對帳請款'], arrival: '14:40', autoTask: '對帳 3 張 $28,450', purposeNote: '帶新品試用包' }),
-  row({ storeId: 'C116', name: '仁愛藥局', types: ['客戶'], purposes: ['例行拜訪'], arrival: '15:20', autoTask: '帳單還老爸' }),
-  row({ name: '新開的店', types: ['新店'], purposes: ['新店開發'], arrival: '15:50' }),
+  row({ storeId: 'C034', name: '松江健保藥局', types: ['寄賣對帳'], purposes: ['對帳請款'], arrival: '14:40', autoTask: '對帳 3 張 $28,450', purposeNote: '帶新品試用包' }),
+  row({ storeId: 'C116', name: '仁愛藥局', purposes: ['例行拜訪'], arrival: '15:20', autoTask: '帳單還老爸' }),
 ];
-const followups = [
-  { storeId: 'C127', item: '確認退貨\n第二行不要' },
-  { storeId: 'C034', item: '對帳 3 張 $28,450' }, // 跟要做的事重複 → 不重列
-  { storeId: 'C999', item: '不在今天清單' },
-];
+const followups = [{ storeId: 'C127', item: '確認退貨\n第二行不要' }, { storeId: 'C034', item: '對帳 3 張 $28,450' }];
 const rules = { C116: { status: '擋住', rules: ['週一公休'] } };
-const b = buildDepartureBrief_({ date: '2026-12-07', rows, followups, rules });
-console.log(b.text + '\n---');
-assert.equal(b.total, 5);
-assert.equal(b.remaining, 4);
-assert.match(b.text, /^還剩 4 站（共 5），第一站 熊羽健保藥局（14:05）/);
-assert.match(b.text, /要帶：送貨 熊羽 \$3,200；對帳單 松江；老爸的帳 仁愛/);
-assert.match(b.text, /2\. 松江健保藥局 14:40｜對帳 3 張 \$28,450；帶新品試用包/);
-assert.match(b.text, /3\. ⚠️仁愛藥局/);
-assert.match(b.text, /・熊羽：確認退貨$/m);
-assert.ok(!b.text.includes('第二行不要'));
-assert.ok(!b.text.includes('・松江：對帳'));
-assert.ok(!b.text.includes('不在今天清單'));
-assert.match(b.text, /店家提醒：\n・仁愛：週一公休/);
+const x = { followups, rules };
 
-// 4. 全部待去 → 標題用「今天 N 站」
-assert.match(buildDepartureBrief_({ date: 'd', rows: [row({ name: 'B藥局' })], followups: [], rules: {} }).text, /^今天 1 站，第一站 B藥局$/m);
+const all = b(rows, x).text;
+console.log('[all/多站]\n' + all + '\n');
+assert.match(all, /^今天有3站。\n記得帶熊羽要送的貨，3200元、松江的對帳單、仁愛要給老爸的帳，還有松江那邊要帶新品試用包。/);
+assert.match(all, /第一站熊羽健保藥局，預計下午2點5分到。送貨 3200元。還要追蹤確認退貨。/);
+assert.match(all, /第二站松江健保藥局，預計下午2點40分到。對帳 3 張 28450元。帶新品試用包。/);
+assert.ok(!all.includes('第二行不要'));
+assert.ok(!all.includes('還要追蹤對帳'));
+assert.match(all, /第三站仁愛藥局.*帳單還老爸。要注意，週一公休。/);
+
+const next = b(rows, { ...x, mode: 'next' }).text;
+console.log('[next]\n' + next + '\n');
+assert.match(next, /^下一站，熊羽健保藥局，預計下午2點5分到/);
+assert.match(next, /這家跑完，後面還有2站。$/);
+assert.ok(!next.includes('松江'));
+
+const bring = b(rows, { ...x, mode: 'bring' }).text;
+console.log('[bring]\n' + bring + '\n');
+assert.match(bring, /出門前確認一下，要帶熊羽要送的貨/);
+assert.match(bring, /第一站是熊羽健保藥局，預計下午2點5分到。$/);
+
+// 不認得的 mode → all
+assert.equal(b(kw, { mode: 'xxx' }).mode, 'all');
 
 console.log('test-departure-brief: all passed');
