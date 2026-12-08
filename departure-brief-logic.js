@@ -141,7 +141,7 @@ export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo,
     };
   });
 
-  const rawText = m === 'next' ? renderNextText_(stops, all.length)
+  const rawText = m === 'next' ? renderNextText_(stops, all.length, folderColors)
     : m === 'bring' ? renderBringText_(stops, all.length, folderColors)
     : renderBriefText_(stops, all.length, folderColors);
   const text = demo ? '這是測試資料。\n' + rawText : rawText;
@@ -225,25 +225,45 @@ export function remindItems_(s) {
   return items;
 }
 
+// 2026-12-08 使用者回饋：「要帶」跟「要記得」合成同一句，依店家一家一段：
+// 「記得帶一號黃色資料夾跟四號藍色資料夾，熊羽送兩筆貨、確認退貨；松江帶對帳單跟新品試用包、……」
+export function storeTaskPhrase_(s) {
+  const parts = [];
+  if (s.isDelivery) parts.push(deliveryPhrase_(s.deliveryCount));
+  const things = [];
+  if (s.isRecon) things.push('對帳單');
+  if (s.forDad) things.push('老爸的帳');
+  if (/帶/.test(s.purposeNote)) things.push(speechify_(s.purposeNote).replace(/^要?帶/, '').replace(/[。；;]+$/, ''));
+  if (things.length) parts.push('帶' + things.join('跟'));
+  remindItems_(s).forEach(r => parts.push(r));
+  return parts.length ? shortName_(s.name) + parts.join('、') : '';
+}
+
 export function renderBriefText_(stops, total, folderColors) {
   const empty = emptyText_(stops, total);
   if (empty) return empty;
   const out = [headSentence_(stops, total)];
-  const items = bringItems_(stops, folderColors);
-  if (items.length) out.push(endSentence_('記得帶' + joinZh_(items)));
-  const reminds = stops
-    .map(s => ({ name: shortName_(s.name), items: remindItems_(s) }))
-    .filter(x => x.items.length)
-    .map(x => `${x.name}，${x.items.join('，還有')}`);
-  if (reminds.length) out.push(endSentence_('要記得：' + reminds.join('。')));
+  const folder = folderPhrase_(stops, folderColors);
+  const storeLines = stops.map(storeTaskPhrase_).filter(Boolean);
+  if (folder || storeLines.length) {
+    out.push(endSentence_('記得' + (folder ? '帶' + folder + (storeLines.length ? '，' : '') : '') + storeLines.join('；')));
+  }
   return out.join('\n');
 }
 
-export function renderNextText_(stops, total) {
+// 2026-12-08：CarPlay 只設一個自動化（mode=next）。今天一站都還沒處理（剛從公司出發）時，
+// 先講全覽（幾個站＋要帶的資料夾/東西＋要記得），再講第一站；跑過任何一站之後只講下一站。
+export function renderNextText_(stops, total, folderColors) {
   const empty = emptyText_(stops, total);
   if (empty) return empty;
   const s = stops[0];
-  const out = ['下一站，' + stopSpeech_(s, 0, { withOrdinal: false })];
+  const out = [];
+  if (stops.length === total) {
+    out.push(renderBriefText_(stops, total, folderColors));
+    out.push('第一站，' + stopSpeech_(s, 0, { withOrdinal: false }));
+  } else {
+    out.push('下一站，' + stopSpeech_(s, 0, { withOrdinal: false }));
+  }
   const rest = stops.length - 1;
   out.push(rest ? `這家跑完，後面還有${countZh_(rest) || rest}個站。` : '這是今天最後一站了。');
   return out.join('\n');
