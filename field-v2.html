@@ -842,8 +842,12 @@ function fv2ToastUndo_(msg, onUndo) {
   el.style.bottom = fv2ToastUndoBottomPx_(bbHeight) + 'px';
   el.querySelector('span').textContent = msg;
   el.style.opacity = '1';
+  el.style.pointerEvents = 'auto';
   clearTimeout(el._hideTimer);
-  el._hideTimer = setTimeout(() => { el.style.opacity = '0'; }, 5000);
+  // 2026-12-08 修：opacity 淡出不會跟著移除 pointer-events，固定定位的這個 div 原本會永遠
+  // 擋在同一個螢幕位置（淡出後看起來消失了，但點擊還是會被它吃掉）。跟 fv2Toast_ 同一個根因、
+  // 同一個最小修法：淡出完成那一刻才關掉 pointer-events，顯示期間（含還原按鈕可按）完全不受影響。
+  el._hideTimer = setTimeout(() => { el.style.opacity = '0'; el.style.pointerEvents = 'none'; }, 5000);
   el.querySelector('button').onclick = async () => {
     clearTimeout(el._hideTimer);
     el.style.opacity = '0';
@@ -866,8 +870,13 @@ function fv2Toast_(msg, isError) {
   el.style.color = '#fff';
   el.textContent = msg;
   el.style.opacity = '1';
+  el.style.pointerEvents = 'auto';
   clearTimeout(el._hideTimer);
-  el._hideTimer = setTimeout(() => { el.style.opacity = '0'; }, 2600);
+  // 2026-12-08 修：這個 div 固定定位、永遠留在 DOM（下次 toast 直接重用），原本淡出只改
+  // opacity，底下的按鈕會被這塊「看不見但還在」的區域永久擋住點擊（在小螢幕上常跟底部操作列
+  // 重疊，例如記錄拜訪的「儲存並回首頁」）。顯示期間（opacity:1）完全不動，只在淡出那一刻
+  // 多補一行關掉 pointer-events，不碰其他定位/還原邏輯。
+  el._hideTimer = setTimeout(() => { el.style.opacity = '0'; el.style.pointerEvents = 'none'; }, 2600);
 }
 
 function todayStr_() {
