@@ -72,6 +72,7 @@ const F = (regionKey, o = {}) => ({ regionKey, isRecon: true, ...o });
 assert.equal(folderPhrase_([F('No1'), F('No4'), F('No1')], { No1: '紅色' }), '一號紅色資料夾跟四號資料夾');
 assert.equal(folderPhrase_([F('No2')], {}), '二號資料夾');
 assert.equal(folderPhrase_([F('')], {}), '');
+assert.equal(folderPhrase_([F('No1'), F('other')], { No1: '黃色' }), '一號黃色資料夾跟其他資料夾');
 // 送貨、例行拜訪不用帶資料夾；寄單/請款/老爸帳要
 assert.equal(folderPhrase_([F('No3', { isRecon: false, isDelivery: true, autoTask: '送貨' }), F('No5', { isRecon: false, purposes: ['例行拜訪'] })], {}), '');
 assert.equal(folderPhrase_([F('No3', { isRecon: false, autoTask: '請款 1 張' }), F('No5', { isRecon: false, forDad: true })], {}), '三號資料夾跟五號資料夾');

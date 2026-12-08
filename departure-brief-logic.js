@@ -186,6 +186,7 @@ export function folderPhrase_(stops, folderColors) {
   stops.filter(needsFolder_).forEach(s => { if (s.regionKey && !keys.includes(s.regionKey)) keys.push(s.regionKey); });
   if (!keys.length) return '';
   const names = keys.map(k => {
+    if (k === 'other') return '其他資料夾';
     const n = parseInt(String(k).replace(/\D/g, ''), 10);
     const num = n ? (n === 2 ? '二' : countZh_(n)) + '號' : String(k);
     const color = (folderColors && folderColors[k]) || '';

@@ -3511,7 +3511,7 @@ function regionKeyOfAddress_(address) {
   const m = addr.match(/^(.{2}[市縣])(.{1,3}?[區鎮鄉市])/);
   if (!m) return '';
   const g = regionGroupOf_(m[1], m[2]);
-  return g ? g.key : '';
+  return g ? g.key : 'other'; // 不在 No1~No7 → 「其他」資料夾
 }
 function normalizeStoreNameForBrief_(s) {
   return String(s || '').replace(/[\r\n　\s]+/g, '').trim();
