@@ -41,8 +41,7 @@ const all = b(rows, x).text;
 console.log('[all]\n' + all + '\n');
 assert.equal(all, [
   '今天有三個站。',
-  '記得帶熊羽要送的兩筆貨、松江的對帳單、仁愛要給老爸的帳，還有松江那邊要帶新品試用包。',
-  '要記得：熊羽，確認退貨。松江，跟藥師確認試用反應。仁愛，問補貨。',
+  '記得熊羽送兩筆貨、確認退貨；松江帶對帳單跟新品試用包、跟藥師確認試用反應；仁愛帶老爸的帳、問補貨。',
 ].join('\n'));
 assert.ok(!/3200|28450|第一站|預計/.test(all), '全覽版不再逐站唸、不唸金額');
 
@@ -51,7 +50,18 @@ assert.equal(b([row({ storeId: 'C1', name: '光唯藥局', purposes: ['例行拜
 
 const next = b(rows, { ...x, mode: 'next' }).text;
 console.log('[next]\n' + next + '\n');
-assert.equal(next, '下一站，熊羽健保藥局，預計下午2點5分到。送兩筆貨。要記得確認退貨。\n這家跑完，後面還有兩個站。');
+// 一站都還沒跑（剛出發）→ 全覽＋第一站
+assert.equal(next, [
+  '今天有三個站。',
+  '記得熊羽送兩筆貨、確認退貨；松江帶對帳單跟新品試用包、跟藥師確認試用反應；仁愛帶老爸的帳、問補貨。',
+  '第一站，熊羽健保藥局，預計下午2點5分到。送兩筆貨。要記得確認退貨。',
+  '這家跑完，後面還有兩個站。',
+].join('\n'));
+// 跑過一站 → 只講下一站
+{
+  const done1 = [row({ name: '牧風藥局', status: '完成' }), ...rows];
+  assert.equal(b(done1, { ...x, mode: 'next' }).text, '下一站，熊羽健保藥局，預計下午2點5分到。送兩筆貨。要記得確認退貨。\n這家跑完，後面還有兩個站。');
+}
 
 const bring = b(rows, { ...x, mode: 'bring' }).text;
 console.log('[bring]\n' + bring + '\n');
@@ -65,7 +75,7 @@ assert.ok(!/3200/.test(noCount));
 // demo
 const demo = buildDepartureBrief_({ ...DEMO_BRIEF_INPUT_, date: 'd', mode: 'all', demo: true });
 assert.equal(demo.demo, true);
-assert.match(demo.text, /^這是測試資料。\n今天還剩三個站。\n記得帶一號資料夾跟四號資料夾、熊羽要送的兩筆貨/);
+assert.match(demo.text, /^這是測試資料。\n今天還剩三個站。\n記得帶一號資料夾跟四號資料夾，熊羽送兩筆貨、確認退貨；/);
 
 // 帳單資料夾（分區）
 const F = (regionKey, o = {}) => ({ regionKey, isRecon: true, ...o });
@@ -79,7 +89,7 @@ assert.equal(folderPhrase_([F('No3', { isRecon: false, autoTask: '請款 1 張' 
 {
   const rr = rows.map((r, i) => ({ ...r, regionKey: ['No1', 'No1', 'No4'][i] }));
   const t1 = b(rr, { ...x, folderColors: { No1: '紅色', No4: '藍色' } }).text;
-  assert.match(t1, /^今天有三個站。\n記得帶一號紅色資料夾跟四號藍色資料夾、熊羽要送的兩筆貨/);
+  assert.match(t1, /^今天有三個站。\n記得帶一號紅色資料夾跟四號藍色資料夾，熊羽送兩筆貨/);
   assert.match(b(rr, { ...x, mode: 'bring', folderColors: {} }).text, /要帶一號資料夾跟四號資料夾、/);
 }
 
