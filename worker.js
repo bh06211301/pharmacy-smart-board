@@ -40,7 +40,7 @@ import {
 } from './funnel-undo-logic.js';
 import { runFunnelCreateCustomer_ } from './funnel-create-customer-logic.js';
 import { runFieldCreateCustomer_ } from './field-create-customer-logic.js';
-import { buildDepartureBrief_, DEMO_BRIEF_INPUT_ } from './departure-brief-logic.js';
+import { buildDepartureBrief_, DEMO_BRIEF_INPUT_, extractNextReminder_ } from './departure-brief-logic.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_MODEL_PRO = 'gemini-3.5-flash-lite';
@@ -3506,6 +3506,17 @@ async function handleGetTodayPlan(request, env, ctx) {
 // CarPlay 出發清單（2026-12-07）：今日行程＋待追蹤＋店家規則 → 一段給通知/Siri 的短文字。
 // 純讀取，三張表都走既有 fetchGvizRows 的 SWR 快取，不寫 KV、不碰 GAS。邏輯在
 // departure-brief-logic.js（純函式，有 tools/test-departure-brief.mjs）。
+function regionKeyOfAddress_(address) {
+  const addr = String(address || '').replace(/臺/g, '台').replace(/^\d{3,6}/, '').trim();
+  const m = addr.match(/^(.{2}[市縣])(.{1,3}?[區鎮鄉市])/);
+  if (!m) return '';
+  const g = regionGroupOf_(m[1], m[2]);
+  return g ? g.key : 'other'; // 不在 No1~No7 → 「其他」資料夾
+}
+function normalizeStoreNameForBrief_(s) {
+  return String(s || '').replace(/[\r\n　\s]+/g, '').trim();
+}
+
 async function handleDepartureBrief(request, env, ctx) {
   const url = new URL(request.url);
   const date = url.searchParams.get('date') || todayIsoTaipei_();
@@ -3515,7 +3526,7 @@ async function handleDepartureBrief(request, env, ctx) {
   // demo=1：不碰試算表，直接用 departure-brief-logic.js 的 DEMO_BRIEF_INPUT_ 寫死假資料——
   // 捷徑在正式環境測試文字/語音稿時用，不會也不可能命中真的今日行程。
   if (url.searchParams.get('demo') === '1') {
-    const brief = buildDepartureBrief_({ date, ...DEMO_BRIEF_INPUT_, mode, demo: true });
+    const brief = buildDepartureBrief_({ date, ...DEMO_BRIEF_INPUT_, mode, demo: true, folderColors: PLANNER_CONFIG.folderColors });
     if (url.searchParams.get('format') === 'text') {
       return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
     }
@@ -3523,11 +3534,24 @@ async function handleDepartureBrief(request, env, ctx) {
   }
 
   const cacheMeta = { oldest: Infinity };
-  const [planRows, followupRows, ruleRows] = await Promise.all([
+  const [planRows, followupRows, ruleRows, orderData, visitSheet] = await Promise.all([
     fetchTodayPlanRows_(env, ctx, cacheMeta),
     env.SHEET_PLANNER ? fetchGvizRows(env.SHEET_PLANNER, '待追蹤', env, ctx, cacheMeta) : Promise.resolve([]),
     env.SHEET_PLANNER ? fetchGvizRows(env.SHEET_PLANNER, '店家規則', env, ctx, cacheMeta) : Promise.resolve([]),
+    env.SHEET_ORDER_MASTER ? fetchOrderMasterRows(env, ctx, cacheMeta) : Promise.resolve({ rows: [], colMap: {} }),
+    env.SHEET_VISIT ? fetchGvizSheet(env.SHEET_VISIT, '拜訪紀錄表', env, ctx, cacheMeta).catch(() => ({ rows: [], colMap: {} })) : Promise.resolve({ rows: [], colMap: {} }),
   ]);
+  // 2026-12-08：送貨講「幾筆貨」不講金額——跟 handlePlannerPlan 送貨錨點同一套判斷（訂單主檔
+  // 貨運公司＝業務親送、訂單日期＝當天），依店家代號計數。
+  const [dy, dm, dd] = date.split('-').map(n => parseInt(n, 10));
+  const orderDateKey = `${dy}/${dm}/${dd}`;
+  const deliveryCounts = {};
+  (orderData.rows || []).forEach(row => {
+    if (String(row.c[orderData.colMap['貨運公司']]?.v || '').trim() !== '業務親送') return;
+    if (parseGvizDate(row.c[orderData.colMap['訂單日期']]?.v || '') !== orderDateKey) return;
+    const id = String(row.c[orderData.colMap['店名']]?.v || '').trim();
+    if (id) deliveryCounts[id] = (deliveryCounts[id] || 0) + 1;
+  });
   const rows = planRows.map(todayPlanRowToObj_)
     .filter(r => r.date === date && r.status !== '移除')
     .sort((a, b) => (parseInt(a.seq) || 0) - (parseInt(b.seq) || 0));
@@ -3541,7 +3565,34 @@ async function handleDepartureBrief(request, env, ctx) {
     const r = evalRuleStatus(ruleRows, id, planDate);
     if (r.status !== '可以去' && r.rules.length) rules[id] = r;
   });
-  const brief = buildDepartureBrief_({ date, rows, followups, rules, mode });
+  // 2026-12-08：「要記得」＝每家店「最近一筆」拜訪紀錄裡的「下次要記得：」（field-v2 存在拜訪內容
+  // 最後一行）。最近一筆沒寫就不講（表示上次沒留事項，不往更舊的翻）。店名欄可能存代號也可能存
+  // 店名文字，兩種都比對。
+  const nameToId = {};
+  rows.forEach(r => { if (r.storeId && r.name) nameToId[normalizeStoreNameForBrief_(r.name)] = r.storeId; });
+  const latestVisit = {};
+  const todayKey = dy * 10000 + dm * 100 + dd;
+  const vc = visitSheet.colMap || {};
+  (visitSheet.rows || []).forEach(row => {
+    const raw = String(row.c[vc['店名']]?.v ?? '').trim();
+    const id = storeIds.has(raw) ? raw : nameToId[normalizeStoreNameForBrief_(raw)];
+    if (!id) return;
+    const d = parseGvizDate(row.c[vc['拜訪日期']]?.v || '');
+    const [vy, vm, vd] = d.split('/').map(n => parseInt(n, 10));
+    if (!vy) return;
+    const key = vy * 10000 + vm * 100 + vd;
+    if (key >= todayKey) return; // 今天（含）以後的不算「上次」
+    if (!latestVisit[id] || key >= latestVisit[id].key) latestVisit[id] = { key, content: String(row.c[vc['拜訪內容']]?.v ?? '') };
+  });
+  const nextReminders = {};
+  Object.keys(latestVisit).forEach(id => {
+    const t = extractNextReminder_(latestVisit[id].content);
+    if (t) nextReminders[id] = t;
+  });
+  // 2026-12-08：帳單資料夾＝分區（No1~No7，跟 planner「今天可以跑的區」同一套 regionGroupOf_），
+  // 從今日行程的地址拆出縣市＋行政區判斷，不另外讀客戶表。
+  rows.forEach(r => { r.regionKey = regionKeyOfAddress_(r.address); });
+  const brief = buildDepartureBrief_({ date, rows, followups, rules, mode, deliveryCounts, nextReminders, folderColors: PLANNER_CONFIG.folderColors });
   if (url.searchParams.get('format') === 'text') {
     return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
   }
