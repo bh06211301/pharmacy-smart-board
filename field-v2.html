@@ -576,6 +576,10 @@
         <div class="section-label">這家店的待追蹤</div>
         <div id="record-customer-followups" style="display:flex;flex-direction:column;gap:var(--sr-space-4)"></div>
       </div>
+      <div id="record-customer-followup-failed-wrap" hidden class="card" style="border-color:#c0392b">
+        <div class="store-meta" id="record-customer-followup-failed-text"></div>
+        <button class="btn" id="record-customer-followup-failed-retry" type="button" style="margin-top:var(--sr-space-3)">重試</button>
+      </div>
 
       <div class="section-label">拜訪內容</div>
       <textarea id="record-customer-content" placeholder="說說今天拜訪的狀況…"></textarea>
@@ -838,8 +842,12 @@ function fv2ToastUndo_(msg, onUndo) {
   el.style.bottom = fv2ToastUndoBottomPx_(bbHeight) + 'px';
   el.querySelector('span').textContent = msg;
   el.style.opacity = '1';
+  el.style.pointerEvents = 'auto';
   clearTimeout(el._hideTimer);
-  el._hideTimer = setTimeout(() => { el.style.opacity = '0'; }, 5000);
+  // 2026-12-08 修：opacity 淡出不會跟著移除 pointer-events，固定定位的這個 div 原本會永遠
+  // 擋在同一個螢幕位置（淡出後看起來消失了，但點擊還是會被它吃掉）。跟 fv2Toast_ 同一個根因、
+  // 同一個最小修法：淡出完成那一刻才關掉 pointer-events，顯示期間（含還原按鈕可按）完全不受影響。
+  el._hideTimer = setTimeout(() => { el.style.opacity = '0'; el.style.pointerEvents = 'none'; }, 5000);
   el.querySelector('button').onclick = async () => {
     clearTimeout(el._hideTimer);
     el.style.opacity = '0';
@@ -862,8 +870,13 @@ function fv2Toast_(msg, isError) {
   el.style.color = '#fff';
   el.textContent = msg;
   el.style.opacity = '1';
+  el.style.pointerEvents = 'auto';
   clearTimeout(el._hideTimer);
-  el._hideTimer = setTimeout(() => { el.style.opacity = '0'; }, 2600);
+  // 2026-12-08 修：這個 div 固定定位、永遠留在 DOM（下次 toast 直接重用），原本淡出只改
+  // opacity，底下的按鈕會被這塊「看不見但還在」的區域永久擋住點擊（在小螢幕上常跟底部操作列
+  // 重疊，例如記錄拜訪的「儲存並回首頁」）。顯示期間（opacity:1）完全不動，只在淡出那一刻
+  // 多補一行關掉 pointer-events，不碰其他定位/還原邏輯。
+  el._hideTimer = setTimeout(() => { el.style.opacity = '0'; el.style.pointerEvents = 'none'; }, 2600);
 }
 
 function todayStr_() {
@@ -3079,6 +3092,7 @@ function fv2RenderRecordCustomer(storeId) {
   }
 
   fv2RenderFollowupActions_(FV2.currentFollowups);
+  fv2RenderFollowupFailedPanel_([]); // 進畫面（換店/重進）清掉上一次殘留的失敗面板
 
   // 店端效期（分支4：獨立畫面）：按鈕只在真實客戶（查得到 ph，有 Customer_ID）才顯示——
   // 新店候選／手動補記的合成 key（manual-...）沒有店家代號，寫效期記錄沒有意義。
@@ -3103,23 +3117,34 @@ function fv2NextWeekLabel_() {
   const d = new Date(iso + 'T00:00:00');
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
+// 2026-12-08 使用者核准的設計（取代原本 5 選項 chip）：「已處理」「不做了」是兩個獨立勾選，
+// 預設都不勾、互斥（勾一個自動取消另一個）。「已處理」＝原本的「完成」（resolvedFrom=visitId），
+// 「不做了」＝原本的「取消」（resolvedFrom='取消'）——寫入欄位/值跟原來的 API 呼叫完全不變，
+// 只是入口從 chip 改成勾選。兩個都沒勾時才看次要選項「部分完成」「改期」——這兩個本來就不
+// 結案（只改內容/改期限，讓這筆繼續留在待追蹤清單），跟「已處理」「不做了」是相反方向的動作，
+// 所以刻意留著、不能被取代。勾了「已處理」或「不做了」任一個，就把次要選項整區藏起來
+// （已經決定要結案，不用再選次要動作）。
 function fv2FollowupActionCardHtml_(f) {
   const fid = escapeHtml_(f.followupId);
   return `
-    <div class="card" data-followup-card="${fid}">
+    <div class="card" data-followup-card="${fid}" data-followup-item="${escapeHtml_(f.item)}">
       <div class="store-meta"><b>待追蹤：</b>${escapeHtml_(f.item)}</div>
-      <div class="chip-group" data-single="true" data-followup-result style="margin-top:var(--sr-space-3)">
-        <span class="chip selected" data-value="none">沒處理到</span>
-        <span class="chip" data-value="done">完成</span>
-        <span class="chip" data-value="partial">部分完成</span>
-        <span class="chip" data-value="reschedule">改期</span>
-        <span class="chip" data-value="cancel">取消</span>
+      <div style="display:flex;gap:var(--sr-space-3);margin-top:var(--sr-space-3)">
+        <label class="choice" style="flex:1"><input type="checkbox" class="followup-done-checkbox"><div>已處理</div></label>
+        <label class="choice" style="flex:1"><input type="checkbox" class="followup-cancel-checkbox"><div>不做了</div></label>
       </div>
-      <input type="text" class="followup-partial-input" placeholder="剩下的部分…" hidden style="margin-top:var(--sr-space-3)">
-      <div class="choice-group followup-reschedule-group" hidden style="margin-top:var(--sr-space-3)">
-        <label class="choice selected"><input type="radio" name="resched-${fid}" value="next-pass" checked><div>下次經過</div></label>
-        <label class="choice"><input type="radio" name="resched-${fid}" value="next-week"><div>下週同一天（${fv2NextWeekLabel_()}）</div></label>
-        <label class="choice"><input type="radio" name="resched-${fid}" value="custom"><div>指定日期　<input type="date" class="followup-resched-date" onclick="event.stopPropagation()"></div></label>
+      <div class="followup-secondary" style="margin-top:var(--sr-space-3)">
+        <div class="chip-group" data-single="true" data-followup-secondary>
+          <span class="chip selected" data-value="none">沒變化</span>
+          <span class="chip" data-value="partial">部分完成</span>
+          <span class="chip" data-value="reschedule">改期</span>
+        </div>
+        <input type="text" class="followup-partial-input" placeholder="剩下的部分…" hidden style="margin-top:var(--sr-space-3)">
+        <div class="choice-group followup-reschedule-group" hidden style="margin-top:var(--sr-space-3)">
+          <label class="choice selected"><input type="radio" name="resched-${fid}" value="next-pass" checked><div>下次經過</div></label>
+          <label class="choice"><input type="radio" name="resched-${fid}" value="next-week"><div>下週同一天（${fv2NextWeekLabel_()}）</div></label>
+          <label class="choice"><input type="radio" name="resched-${fid}" value="custom"><div>指定日期　<input type="date" class="followup-resched-date" onclick="event.stopPropagation()"></div></label>
+        </div>
       </div>
     </div>`;
 }
@@ -3130,51 +3155,157 @@ function fv2RenderFollowupActions_(followups) {
   wrap.hidden = false;
   listEl.innerHTML = followups.map(fv2FollowupActionCardHtml_).join('');
 }
-// chip 選取後（沒處理到/完成/部分完成/改期/取消）同步顯示/隱藏這張卡的「部分完成輸入框」「改期選項」
+// 「已處理」「不做了」互斥（勾一個自動取消另一個）；任一個勾了就藏起次要選項（已經決定結案，
+// 不用再選次要動作），兩個都沒勾才讓次要選項重新可選。
+document.addEventListener('change', (e) => {
+  const isDone = e.target.classList.contains('followup-done-checkbox');
+  const isCancel = e.target.classList.contains('followup-cancel-checkbox');
+  if (!isDone && !isCancel) return;
+  const card = e.target.closest('[data-followup-card]');
+  if (!card) return;
+  const doneCb = card.querySelector('.followup-done-checkbox');
+  const cancelCb = card.querySelector('.followup-cancel-checkbox');
+  if (isDone && doneCb.checked) cancelCb.checked = false;
+  if (isCancel && cancelCb.checked) doneCb.checked = false;
+  card.querySelector('.followup-secondary').hidden = doneCb.checked || cancelCb.checked;
+});
+// 次要 chip 選取後（沒變化/部分完成/改期）同步顯示/隱藏這張卡的「部分完成輸入框」「改期選項」
 document.addEventListener('click', (e) => {
   const chip = e.target.closest('.chip[data-value]');
-  if (!chip || !chip.closest('[data-followup-result]')) return;
+  if (!chip || !chip.closest('[data-followup-secondary]')) return;
   const card = chip.closest('[data-followup-card]');
   if (!card) return;
   const value = chip.dataset.value;
   card.querySelector('.followup-partial-input').hidden = value !== 'partial';
   card.querySelector('.followup-reschedule-group').hidden = value !== 'reschedule';
 });
-// 依每張待追蹤卡選的結果，組出要送出的 API 呼叫（null = 不送出，「沒處理到」預設）
-function fv2FollowupActionPayload_(card, visitId) {
-  const result = card.querySelector('.chip[data-followup-result].selected')?.dataset.value
-    || card.querySelector('.chip.selected')?.dataset.value || 'none';
-  const followupId = card.dataset.followupCard;
-  if (result === 'done') return { resolve: true, followupId, resolvedFrom: visitId };
-  if (result === 'cancel') return { resolve: true, followupId, resolvedFrom: '取消' };
-  if (result === 'partial') {
-    const text = card.querySelector('.followup-partial-input').value.trim();
+// 純邏輯（不碰 DOM，tools/test-visit-record-followups.mjs 直接複製這份驗證）：給一張卡片目前
+// 的狀態，組出要送出的 API 呼叫——跟原本 5 選項 chip 版的 fv2FollowupActionPayload_ 送出的欄位
+// /值完全一樣（使用者明確要求：只換入口，不換寫入內容），這裡故意不多加任何欄位。
+// null＝不送出（兩個勾選都沒勾＋次要選項「沒變化」，代表這次沒有要動這一筆）。
+function fv2FollowupPayloadFromState_(state, visitId) {
+  const { followupId, done, cancel, secondary, partialText, rescheduleChoice, rescheduleDate } = state;
+  if (done) return { resolve: true, followupId, resolvedFrom: visitId };
+  if (cancel) return { resolve: true, followupId, resolvedFrom: '取消' };
+  if (secondary === 'partial') {
+    const text = String(partialText || '').trim();
     if (!text) return { warn: '部分完成沒有填寫剩下的部分，這筆待追蹤先不動' };
     return { action: 'update', followupId, patch: { item: text } };
   }
-  if (result === 'reschedule') {
-    const choice = card.querySelector('input[name^="resched-"]:checked')?.value || 'next-pass';
-    if (choice === 'next-pass') return { action: 'update', followupId, patch: { deadlineType: '下次經過', deadline: '' } };
-    if (choice === 'next-week') return { action: 'update', followupId, patch: { deadlineType: '指定日期前', deadline: fv2PlusDaysIso_(7) } };
-    const dateVal = card.querySelector('.followup-resched-date').value;
-    if (!dateVal) return { warn: '改期沒有選日期，這筆待追蹤先不動' };
-    return { action: 'update', followupId, patch: { deadlineType: '指定日期前', deadline: dateVal } };
+  if (secondary === 'reschedule') {
+    if (rescheduleChoice === 'next-pass' || !rescheduleChoice) return { action: 'update', followupId, patch: { deadlineType: '下次經過', deadline: '' } };
+    if (rescheduleChoice === 'next-week') return { action: 'update', followupId, patch: { deadlineType: '指定日期前', deadline: fv2PlusDaysIso_(7) } };
+    if (!rescheduleDate) return { warn: '改期沒有選日期，這筆待追蹤先不動' };
+    return { action: 'update', followupId, patch: { deadlineType: '指定日期前', deadline: rescheduleDate } };
   }
-  return null; // 沒處理到：不送出
+  return null; // 沒變化：不送出
 }
-// 記錄拜訪存檔時統一呼叫：回傳 { sentCount, skippedForTest }
-async function fv2SubmitFollowupActions_(visitId) {
-  const cards = document.querySelectorAll('#record-customer-followups [data-followup-card]');
+// 純邏輯：把一批 {item, payload} 分成「要結案（完成）」「要結案（取消）」「要改期/改內容但不
+// 結案」三類，供確認視窗組文字跟送出前的分類判斷共用。判斷「完成」跟「取消」的方式跟原本一模
+// 一樣（看 resolvedFrom 是不是 '取消'），沒有新發明一套判斷依據。
+function fv2ClassifyFollowupEntries_(entries) {
+  const doneItems = [], cancelItems = [], changedItems = [];
+  (entries || []).forEach(({ item, payload }) => {
+    if (!payload || payload.warn) return;
+    if (payload.resolve) {
+      (payload.resolvedFrom === '取消' ? cancelItems : doneItems).push(item);
+    } else if (payload.action === 'update') {
+      changedItems.push(item);
+    }
+  });
+  return { doneItems, cancelItems, changedItems };
+}
+// 純邏輯：送出前確認視窗要顯示的文字。沒有要結案的項目（doneItems/cancelItems 都空）就回傳
+// null，呼叫端不跳確認視窗（有改期/部分完成也不用特地確認，只是存檔時照送，不需要使用者按確認）。
+function fv2FollowupConfirmMessage_(classified) {
+  const { doneItems, cancelItems, changedItems } = classified;
+  const resolveCount = doneItems.length + cancelItems.length;
+  if (!resolveCount) return null;
+  const parts = [];
+  if (doneItems.length) parts.push(`完成：${doneItems.join('、')}`);
+  if (cancelItems.length) parts.push(`取消：${cancelItems.join('、')}`);
+  let msg = `將結案 ${resolveCount} 項（${parts.join('；')}）`;
+  if (changedItems.length) msg += `\n另外 ${changedItems.length} 項會改期／改內容：${changedItems.join('、')}`;
+  return msg;
+}
+// 把一張卡片的 DOM 狀態讀成純資料物件，交給上面的純函式判斷——DOM 讀取跟判斷邏輯分開，
+// 判斷邏輯才能脫離瀏覽器單獨測試。
+function fv2ReadFollowupCardState_(card) {
+  return {
+    followupId: card.dataset.followupCard,
+    item: card.dataset.followupItem,
+    done: !!card.querySelector('.followup-done-checkbox')?.checked,
+    cancel: !!card.querySelector('.followup-cancel-checkbox')?.checked,
+    secondary: card.querySelector('[data-followup-secondary] .chip.selected')?.dataset.value || 'none',
+    partialText: card.querySelector('.followup-partial-input')?.value || '',
+    rescheduleChoice: card.querySelector('input[name^="resched-"]:checked')?.value || 'next-pass',
+    rescheduleDate: card.querySelector('.followup-resched-date')?.value || '',
+  };
+}
+function fv2FollowupActionPayload_(card, visitId) {
+  return fv2FollowupPayloadFromState_(fv2ReadFollowupCardState_(card), visitId);
+}
+// 存檔前讀目前畫面上每張待追蹤卡的狀態，組出 {entries, doneItems, cancelItems, changedItems}。
+// entries 保留 followupId＋item＋payload，送出前的確認視窗跟「使用者按取消要跳過哪些
+// followupId」都靠這份資料，不用另外重算一次 DOM。
+function fv2BuildFollowupSubmitPlan_(visitId) {
+  const cards = Array.from(document.querySelectorAll('#record-customer-followups [data-followup-card]'));
+  const entries = cards.map(card => {
+    const state = fv2ReadFollowupCardState_(card);
+    return { followupId: state.followupId, item: state.item, payload: fv2FollowupPayloadFromState_(state, visitId) };
+  });
+  return { entries, ...fv2ClassifyFollowupEntries_(entries) };
+}
+// 待追蹤結案/異動失敗的獨立面板（跟拜訪紀錄存檔結果互不影響，紀錄已存成功也要讓使用者
+// 看得到這裡還有沒處理完的失敗，並給重試鈕）。
+let fv2PendingFollowupRetry_ = [];
+function fv2RenderFollowupFailedPanel_(list) {
+  const wrap = document.getElementById('record-customer-followup-failed-wrap');
+  const textEl = document.getElementById('record-customer-followup-failed-text');
+  fv2PendingFollowupRetry_ = list || [];
+  if (!fv2PendingFollowupRetry_.length) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  textEl.innerHTML = `⚠ 待追蹤${fv2PendingFollowupRetry_.length}項沒有存成功（跟拜訪紀錄本身是否存成功無關）：<br>` +
+    fv2PendingFollowupRetry_.map(f => `・${escapeHtml_(f.item)}（${f.payload.resolve ? '結案' : '更新'}失敗：${escapeHtml_(f.error)}）`).join('<br>');
+}
+document.getElementById('record-customer-followup-failed-retry').addEventListener('click', async () => {
+  const btn = document.getElementById('record-customer-followup-failed-retry');
+  if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = '重試中…';
+  const stillFailed = [];
+  for (const f of fv2PendingFollowupRetry_) {
+    try {
+      const resp = await fetch(`${WORKER}/api/followups`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(f.payload) }).then(r => r.json());
+      if (!resp.ok) throw new Error(resp.error || (f.payload.resolve ? '結案失敗' : '更新失敗'));
+    } catch (e) {
+      stillFailed.push({ ...f, error: e.message });
+    }
+  }
+  btn.disabled = false; btn.textContent = '重試';
+  fv2RenderFollowupFailedPanel_(stillFailed);
+  fv2Toast_(stillFailed.length ? `還有 ${stillFailed.length} 項沒成功` : '待追蹤已補上', stillFailed.length > 0);
+});
+// 記錄拜訪存檔時統一呼叫：回傳 { sentCount, skippedForTest, failed }
+// skipFollowupIds：使用者在確認視窗按了「取消」時，這些 followupId（已處理／不做了勾的那些）
+// 這次就不送 resolve（繼續留在待追蹤清單），但其他卡片（部分完成/改期）照常送出，互不影響。
+async function fv2SubmitFollowupActions_(visitId, skipFollowupIds) {
+  const plan = fv2BuildFollowupSubmitPlan_(visitId);
   let sentCount = 0, skippedForTest = false;
-  for (const card of cards) {
-    const payload = fv2FollowupActionPayload_(card, visitId);
+  const failed = [];
+  for (const { followupId, item, payload } of plan.entries) {
     if (!payload) continue;
     if (payload.warn) { fv2Toast_(payload.warn, true); continue; }
+    if (payload.resolve && skipFollowupIds && skipFollowupIds.has(followupId)) continue;
     if (IS_TEST_MODE) { fv2TestBlockedLog_('待追蹤異動', payload); skippedForTest = true; continue; }
-    await fetch(`${WORKER}/api/followups`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    sentCount++;
+    try {
+      const resp = await fetch(`${WORKER}/api/followups`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).then(r => r.json());
+      if (!resp.ok) throw new Error(resp.error || (payload.resolve ? '結案失敗' : '更新失敗'));
+      sentCount++;
+    } catch (e) {
+      failed.push({ payload, item, error: e.message });
+    }
   }
-  return { sentCount, skippedForTest };
+  return { sentCount, skippedForTest, failed };
 }
 // 老爸提醒關鍵字判斷，照抄 field.html submitVisitRecord 既有邏輯（使用者核准：沿用，不改字眼）。
 // 2026-11-19 紅單流程重整：移除「把紅單放回抽屜」待辦——這件事改由 yesterday.html B 區塊
@@ -3226,7 +3357,18 @@ document.getElementById('record-customer-save').addEventListener('click', async 
     ? { action: 'addFollowup', storeId, item: followupItemText, who: '我', deadlineType: '下次經過' } : null;
   const dadTasks = ph ? fv2DadReminderTasks_(visitType, content, storeId, ph.name, ph.owner === '老爸', visitId, dateStr) : [];
 
-  console.log('[field-v2] 記錄拜訪（正式客戶）準備送出的payload：', { visitPayload, followupPayload, dadTasks });
+  // 2026-12-08 使用者核准的設計：送出前，勾了「已處理」／「不做了」的既有待追蹤先出現確認
+  // 視窗，分開列出完成/取消各有哪些、順便列出會改期/改內容的項目（不用確認，只是提醒）。
+  // 按「取消」只讓結案的那些 followupId 這次不結案（繼續留在待追蹤清單），不影響拜訪紀錄本身
+  // 會不會存，也不影響其他卡片（部分完成/改期）照常送出。
+  const followupPlan = fv2BuildFollowupSubmitPlan_(visitId);
+  const confirmMsg = fv2FollowupConfirmMessage_(followupPlan);
+  let skipFollowupIds = new Set();
+  if (confirmMsg && !window.confirm(confirmMsg)) {
+    skipFollowupIds = new Set(followupPlan.entries.filter(e => e.payload && e.payload.resolve).map(e => e.followupId));
+  }
+
+  console.log('[field-v2] 記錄拜訪（正式客戶）準備送出的payload：', { visitPayload, followupPayload, dadTasks, skipFollowupIds: Array.from(skipFollowupIds) });
 
   // 2026-11-18 存檔流程不能中途中斷：/add-visit 本身失敗才真正算「沒存成功」，統一一句話、
   // 按鈕恢復、留在這個畫面、不清空已填的內容（使用者要重試時打字不會白費）。
@@ -3261,10 +3403,14 @@ document.getElementById('record-customer-save').addEventListener('click', async 
       else await fetch(`${WORKER}/todos-v2`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) });
     } catch (e) { if (warnings.indexOf('老爸提醒失敗') < 0) warnings.push('老爸提醒失敗'); }
   }
-  // 階段2 項目2：這家店既有待追蹤的逐筆結果（完成/部分完成/改期/取消；「沒處理到」不送出）
+  // 階段2 項目2：這家店既有待追蹤的逐筆結果（已處理→結案；部分完成/改期→更新；「沒變化」
+  // 不送出；skipFollowupIds 是使用者在上面確認視窗按「取消」選擇不結案的那些）。
+  // 結案/更新失敗跟拜訪紀錄存檔是兩件互不影響的事：這裡失敗只會進 fv2RenderFollowupFailedPanel_
+  // 顯示獨立的重試鈕，不會動到上面「已儲存」的結果，也不會擋下面的 markResult 流程。
   try {
-    const { skippedForTest } = await fv2SubmitFollowupActions_(visitId);
+    const { skippedForTest, failed } = await fv2SubmitFollowupActions_(visitId, skipFollowupIds);
     if (skippedForTest) warnings.push('待追蹤異動：測試模式未送出');
+    fv2RenderFollowupFailedPanel_(failed);
   } catch (e) { warnings.push('待追蹤異動處理失敗'); }
 
   // 不管上面有沒有失敗，一定要呼叫 fv2MarkTodayStatus_ 標記「完成」。
@@ -3298,7 +3444,13 @@ document.getElementById('record-customer-save').addEventListener('click', async 
     } catch (e) {
       fv2Toast_('已儲存，清單更新失敗，請手動重新整理', true);
     }
-    showScreen('1-home');
+    // 2026-12-08：待追蹤結案/更新有失敗時留在這個畫面，讓「重試」按鈕看得到、按得到——
+    // 拜訪紀錄已經存成功了（跟這裡無關），但不自動跳回首頁，不然使用者會以為沒有失敗。
+    if (fv2PendingFollowupRetry_.length) {
+      fv2Toast_(`已儲存，但 ${fv2PendingFollowupRetry_.length} 項待追蹤沒成功，可在下面重試`, true);
+    } else {
+      showScreen('1-home');
+    }
   } else {
     // 2026-11-19 使用者要求：標記完成失敗時 saveBtn 保持 disabled（文字留著「已儲存」），
     // 只留「重試標記完成」可按——避免使用者再按一次儲存，用空內容＋新visitId多寫出一筆
