@@ -31,9 +31,14 @@ function voiceCoordFor(ph, rec) {
   return (lat != null && lng != null) ? { lat, lng } : null;
 }
 
+// ---- 原封不動複製自 field-v2.html：TODAY_PLAN_DONE_STATUSES_ ----
+const TODAY_PLAN_DONE_STATUSES_ = ['完成', '跳過'];
+
 // ---- 原封不動複製自 field-v2.html：fv2VoiceEntry_ + fv2VoiceLocateAndSuggest_ 合併，
 // geolocation 結果改成直接傳入（success: {lat,lng} 或 null 代表失敗/被拒絕/逾時/沒有定位 API），
 // coordByKey 模擬 fv2StoreMeta_ 查完座標後的結果 ----
+// 2026-12-09 修正：建議候選先排除已完成/已跳過的店（同 TODAY_PLAN_DONE_STATUSES_ 口徑），
+// 不然已經用別的路徑記錄完的店只要座標仍最近，每次重開 ?voice=1 都會被重新建議（見查證報告 P1）。
 function decideVoiceAction(rows, coordByKey, geoResult) {
   const arrived = rows.find(r => r.status === '已到');
   if (arrived) return { action: 'record', key: arrived.storeId || arrived.address };
@@ -41,9 +46,10 @@ function decideVoiceAction(rows, coordByKey, geoResult) {
   if (!geoResult) return { action: 'list' }; // 沒有定位 API / 被拒絕 / 逾時 / 失敗
 
   const withCoord = rows
+    .filter(r => TODAY_PLAN_DONE_STATUSES_.indexOf(r.status) < 0)
     .map(r => ({ row: r, coord: coordByKey(r.storeId || r.address) }))
     .filter(x => x.coord);
-  if (!withCoord.length) return { action: 'list' }; // 今日行程沒有任何店有座標
+  if (!withCoord.length) return { action: 'list' }; // 今日行程沒有任何店有座標，或剩下的都已完成/跳過
 
   withCoord.forEach(x => { x.distKm = haversineKm(geoResult.lat, geoResult.lng, x.coord.lat, x.coord.lng); });
   withCoord.sort((a, b) => a.distKm - b.distKm);
@@ -123,6 +129,41 @@ assert(parseVoiceEntry('?test=1') === false, '無參數（只有 test=1）：VOI
 }
 
 // ============================================================
+// 5b.（2026-12-09 新增）已完成/已跳過的店不該再被建議，即使座標上仍是最近
+// ============================================================
+{
+  // C003 座標最近但狀態是「完成」，C001 較遠但仍「待去」——應該建議 C001，不是已處理完的 C003
+  const rowsOneDone = [
+    { storeId: 'C001', status: '待去' },
+    { storeId: 'C003', status: '完成' },
+  ];
+  const result = decideVoiceAction(rowsOneDone, coordByKey, { lat: 25.0, lng: 121.5 });
+  assert(result.action === 'suggest', '已完成的店排除後，仍有待去的店可建議：action 是 suggest');
+  assert(result.key === 'C001', '最近的 C003 已完成，改建議次近、仍待去的 C001');
+}
+{
+  // 跳過的店同樣要排除
+  const rowsSkipped = [
+    { storeId: 'C003', status: '跳過' },
+  ];
+  const result = decideVoiceAction(rowsSkipped, coordByKey, { lat: 25.0, lng: 121.5 });
+  assert(result.action === 'list', '只剩「跳過」的店且無其他候選：fallback 顯示清單，不建議已跳過的店');
+}
+// ============================================================
+// 5c.（2026-12-09 新增）今日所有有座標的店都已完成：即使定位成功，也不建議任何一家
+// ============================================================
+{
+  const rowsAllDone = [
+    { storeId: 'C001', status: '完成' },
+    { storeId: 'C003', status: '跳過' },
+  ];
+  const result = decideVoiceAction(rowsAllDone, coordByKey, { lat: 25.0, lng: 121.5 });
+  // 設計選擇：跟「今日行程沒有店有座標」同一種 fallback——不彈窗、不顯示「全部完成」訊息，
+  // 卡片維持隱藏，首頁本來就會在「下一站」區塊顯示「今天的站都處理完了 🎉」，不需要再重複提示。
+  assert(result.action === 'list', '今日所有店都已完成/跳過：fallback 顯示清單（不彈出建議卡片）');
+}
+
+// ============================================================
 // 6. 參數值不合法（voice=abc、voice=true 等）：等同沒帶參數
 // ============================================================
 assert(parseVoiceEntry('?voice=abc') === false, 'voice=abc：視為不合法，VOICE_ENTRY 為 false');
@@ -153,6 +194,12 @@ assert(
   'field-v2.html 裡初始化流程是等 fv2LoadAll() resolve 後才判斷 VOICE_ENTRY（不是同步區塊決定）'
 );
 assert(html.includes('id="voice-suggest-card"'), 'field-v2.html 裡有定位建議確認卡片的 DOM');
+// 2026-12-09 新增：確認 fv2VoiceLocateAndSuggest_ 真的排除了已完成/已跳過的店，避免這份測試
+// 複製的邏輯跟實際程式碼分岔（同樣的「原封不動複製」慣例）。
+assert(
+  /rows\s*\.filter\(r => TODAY_PLAN_DONE_STATUSES_\.indexOf\(r\.status\) < 0\)\s*\.map\(r => \(\{ row: r, coord: fv2VoiceCoord_\(r\) \}\)\)/.test(html),
+  'field-v2.html 裡 fv2VoiceLocateAndSuggest_ 在找座標前先排除已完成/已跳過的店'
+);
 const micBtnMatches = [...html.matchAll(/<button class="mic-btn">🎙<\/button><span class="stop-sub">按住說話，自動轉文字<\/span>/g)];
 assert(micBtnMatches.length === 2, '麥克風按鈕的兩處標記維持原樣（文案/屬性都沒被改動）');
 
