@@ -1528,11 +1528,32 @@ function fv2RenumberSeq_(rows) {
 function fv2LatestUpdatedAt_(rows) {
   return rows.reduce((max, r) => (r.updatedAt && (!max || r.updatedAt > max)) ? r.updatedAt : max, null);
 }
+// 2026-12-09 合併前驗證補的修正：「今天不去」把一列標成狀態＝移除，但不是真的從試算表刪掉
+// （還能「放回」），FV2.todayRows 在 fv2LoadAll() 就把這些列過濾掉了（給首頁清單用，移除的站
+// 不該出現在今日清單裡）——如果整天覆蓋只送 FV2.todayRows 衍生出來的列，GAS 會把這天「所有」
+// 舊列刪掉再只寫回送進去的這些列，等於把今天已經移除的站的那一列也一起刪掉，之後再也放不回來
+// （移除紀錄永久消失）。跟 planner.html saveTodayPlanNow_ 的 removedAnchorMarkers_ 同一個做法：
+// 把 FV2.removedToday（今天不去清單）轉成對應的「移除」列格式，跟著整天覆蓋一起送出去，跟
+// planner.html todayListRemovedRowPayload_ 完全同一套欄位（seq/其他欄位留空——移除列本來就
+// 不是今日清單的現役成員，不管排序或拜訪目的，兩邊讀取/排序時也都會把狀態=移除的列濾掉，這些
+// 欄位空著不影響任何既有邏輯）。
+function fv2RemovedTodayRowPayload_(m) {
+  return {
+    seq: '', storeId: m.storeId || '', name: m.name || '', address: m.address || '',
+    types: [], purposes: [], purposeNote: '', autoTask: '', amount: '',
+    stayMin: '', stayManual: false, arrival: '',
+    source: m.source || '錨點', confirmed: false, status: '移除', note: '',
+  };
+}
 async function fv2SaveFullDayPlan_(newRowsInOrder) {
   const renumbered = fv2RenumberSeq_(newRowsInOrder);
-  const clientUpdatedAt = fv2LatestUpdatedAt_(FV2.todayRows);
+  const removedRows = (FV2.removedToday || []).map(fv2RemovedTodayRowPayload_);
+  // clientUpdatedAt 同時看過「今天不去」清單自己的 updatedAt——那些列剛才可能才被標記移除過，
+  // 它們的「更新時間」在試算表上一樣算這天「最新的更新時間」之一，GAS 的衝突判斷也是對這天
+  // 全部列（不分狀態）找最新值，client 這邊沒有理由只看 FV2.todayRows 那一半。
+  const clientUpdatedAt = fv2LatestUpdatedAt_([...FV2.todayRows, ...(FV2.removedToday || [])]);
   const body = {
-    date: FV2.date, rows: renumbered, clientUpdatedAt,
+    date: FV2.date, rows: [...renumbered, ...removedRows], clientUpdatedAt,
     sheetName: fv2SheetNameFor_(undefined, '今日行程_TEST'),
   };
   let resp;
@@ -1543,6 +1564,8 @@ async function fv2SaveFullDayPlan_(newRowsInOrder) {
   }
   if (resp.conflict) return { ok: false, conflict: true, error: '今日行程剛被桌機改過，請重新整理後再試一次' };
   if (!resp.success) return { ok: false, error: resp.error || '未知錯誤' };
+  // 回傳只給「現役」列（不含移除標記）——跟 FV2.todayRows 原本的語意一致，移除列不該混進
+  // 首頁清單的本地快取。
   const rows = renumbered.map(r => ({ ...r, updatedAt: resp.updatedAt }));
   return { ok: true, rows, updatedAt: resp.updatedAt };
 }
@@ -4199,6 +4222,10 @@ function fv2ApplyInsert_(todayRows, remainingStops, position, candidateRow, opti
 // 可能之後還會改選，不要每次改選都重新打 API，見 fv2RenderInsertOptions_）。
 async function fv2FetchInsertRouteData_(candidateLatLng) {
   const remaining = fv2RemainingStopsWithCoord_(['待去', '已到']);
+  // 2026-12-10 合併前驗證補：缺座標的待去/已到站會被 fv2RemainingStopsWithCoord_ 排除在路線
+  // 試算外——它們在套用時維持原本絕對位置不動（fv2ApplyInsert_ 本來就只動 remainingStops 這個
+  // 子序列，見該函式註解），這裡只是算出「有幾家」給畫面提示用，不影響排除邏輯本身。
+  const noCoordCount = FV2.todayRows.filter(r => ['待去', '已到'].indexOf(r.status) >= 0).length - remaining.length;
   const pos = await fv2GetCurrentPosition_();
   const origin = fv2RouteOrigin_(pos);
   const candidate = { location: { latLng: candidateLatLng } };
@@ -4220,7 +4247,7 @@ async function fv2FetchInsertRouteData_(candidateLatLng) {
     remaining, legsByPosition, baseMin: baseRoute.workMin,
     homeFinishMin: projOk ? homeProj.finishMin : null,
     homeBaselineMin: projOk ? homeProj.baseline : nowMin,
-    usedCurrentPosition: !!pos,
+    usedCurrentPosition: !!pos, noCoordCount,
   };
 }
 function fv2CurrentStayCandidate_() {
@@ -4238,7 +4265,8 @@ function fv2RenderInsertOptions_() {
   const options = fv2BuildInsertOptions_(fv2InsertCalc_.remaining, fv2InsertCalc_.legsByPosition, fv2InsertCalc_.baseMin, fv2InsertCalc_.homeFinishMin, stayCandidate);
   fv2InsertOptions_ = options;
   const originNote = fv2InsertCalc_.usedCurrentPosition ? '' : '<div class="center-note">未取得目前位置，以公司為起點</div>';
-  optsEl.innerHTML = originNote + options.map((o, i) => `
+  const noCoordNote = fv2InsertCalc_.noCoordCount > 0 ? `<div class="center-note">${fv2InsertCalc_.noCoordCount} 站缺座標，位置維持不動</div>` : '';
+  optsEl.innerHTML = originNote + noCoordNote + options.map((o, i) => `
     <label class="choice${i === 0 ? ' selected' : ''}">
       <input type="radio" name="insert" value="${o.key}" ${i === 0 ? 'checked' : ''}>
       <div>
@@ -4434,7 +4462,12 @@ async function fv2RenderReorderPreview_() {
     const built = fv2BuildReorderedRows_(FV2.todayRows, newOrderIds, legs, baselineMin);
     const diff = fv2ReorderPreviewDiff_(pending.map(s => s.row), orderedStops.map(s => s.row), projOk ? homeProj.finishMin : null, built.finishMin);
     fv2ReorderPreviewResult_ = { newRows: built.rows, diff };
-    bodyEl.innerHTML = fv2RenderReorderPreviewHtml_(diff);
+    // 2026-12-10 合併前驗證補：缺座標的待去站一樣被排除在這次路線試算外，維持原本絕對位置
+    // 不動（fv2BuildReorderedRows_ 只覆寫 newOrderIds 對應到的槓位，其餘列原封不動，見該函式
+    // 註解），這裡算出「有幾家」給畫面提示。
+    const noCoordCount = FV2.todayRows.filter(r => r.status === '待去').length - pending.length;
+    const noCoordNote = noCoordCount > 0 ? `<div class="center-note">${noCoordCount} 站缺座標，位置維持不動</div>` : '';
+    bodyEl.innerHTML = noCoordNote + fv2RenderReorderPreviewHtml_(diff);
     applyBtn.disabled = false;
   } catch (err) {
     bodyEl.innerHTML = `<div class="center-note">Routes API 試算失敗：${escapeHtml_(err.message)}，請重試（沒有異動任何資料）</div>`;

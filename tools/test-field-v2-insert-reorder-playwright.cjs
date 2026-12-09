@@ -184,14 +184,23 @@ async function main() {
 
       await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'fv2-insert-options.png') });
 
+      // 合併前驗證 Check A：模擬「今天有一家店被按過『今天不去』」，驗證整天覆蓋送出時這筆
+      // 移除標記不會被洗掉（fv2SaveFullDayPlan_ 2026-12-10 修正：要把 FV2.removedToday 一起帶上）。
+      await page.evaluate(() => {
+        FV2.removedToday = [{ storeId: 'P9', address: '', name: '今天不去的店', source: '待追蹤', updatedAt: '2026-12-09T07:00:00.000+08:00' }];
+      });
+
       // 選「最順路」套用，驗證送出的整天覆蓋 payload：候選店插在對的位置、seq連續整數、其他列時間平移
       await page.locator('#add-stop-insert-options .choice').first().click(); // 第一個就是最順路
       await page.click('#add-stop-submit');
       await page.waitForTimeout(200);
       assertTrue('套用後送出1次整天覆蓋存檔', saveCapture.length === 1);
       const savedRows = saveCapture[0].rows;
-      assertTrue('整天覆蓋後總共5列', savedRows.length === 5);
-      assertTrue('seq是連續整數1..5', JSON.stringify(savedRows.map(r => r.seq)) === JSON.stringify([1, 2, 3, 4, 5]));
+      assertTrue('整天覆蓋payload總共6列（5現役+1「今天不去」移除標記，沒被洗掉）', savedRows.length === 6);
+      const removedRow = savedRows.find(r => r.status === '移除');
+      assertTrue('「今天不去」的移除標記確實在送出的payload裡（Check A）', !!removedRow && removedRow.storeId === 'P9');
+      const activeRows = savedRows.filter(r => r.status !== '移除');
+      assertTrue('現役列（不含移除標記）seq是連續整數1..5', JSON.stringify(activeRows.map(r => r.seq)) === JSON.stringify([1, 2, 3, 4, 5]));
       // 注意：這裡攔到的是瀏覽器→Worker那一段請求，欄位還是client端命名（name/stayMin/arrival），
       // 不是GAS的中文欄位（店名/停留分鐘/預計到達）——那層轉換在worker.js todayPlanRowFromClient_，
       // 發生在Worker收到這個請求「之後」，不在這次攔截得到的body裡。

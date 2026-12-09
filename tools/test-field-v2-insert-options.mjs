@@ -218,6 +218,33 @@ function row(seq, name, status, arrival, stayMin) {
 }
 
 // ============================================================
+// 5b.（合併前驗證 Check C）缺座標的待去/已到站不在 remainingStops（路線試算排除它）。驗證套用
+// 後它不會被擠到清單最前面或最後面——它跟著緊鄰在它前面那個「有座標的remaining站」後面移動
+// （因為insertAtFullIdx是用remainingStops的絕對index算的，插入點剛好等於缺座標站當下所在的
+// 絕對index時，缺座標站會被推後一位、排在新插入的候選店之後，但還是緊跟著同一個「前一站」，
+// 不會整個跳到清單的另一端）；它自己的 arrival/stayMin 等欄位完全不被這次異動碰到。
+// ============================================================
+{
+  // 清單：A(有座標)、N(沒座標，被排除)、B(有座標)、C(有座標)。remainingStops只包含A/B/C。
+  const todayRows = [
+    row(1, 'A店', '待去', '09:00', 20),
+    row(2, 'N店（沒座標）', '待去', '09:30', 10),
+    row(3, 'B店', '待去', '10:00', 20),
+    row(4, 'C店', '待去', '11:00', 20),
+  ];
+  const remainingStops = [{ row: todayRows[0] }, { row: todayRows[2] }, { row: todayRows[3] }]; // 只有A/B/C
+  const option = { position: 1, deltaMin: 5, stayCandidate: 20, legToCandidate: 12 }; // 插在remainingStops裡的A(position0)之後
+  const candidateRow = { storeId: 'new1', name: '候選店', address: '', purposes: [], source: '錨點' };
+  const newRows = fv2ApplyInsert_(todayRows, remainingStops, 1, candidateRow, option, null);
+  // 插入點（A之後）剛好是N原本的絕對位置，候選店插進去頂替那個槓位，N被推後一位，
+  // 最終順序＝A、候選店、N、B、C——N沒有被丟到最前面或最後面，還是緊跟在A/候選店後面、B之前。
+  assertEqual('N店（沒座標）沒被丟到最前/最後，還是緊鄰在同一群站之間：A、候選店、N、B、C', newRows.map(r => r.name), ['A店', '候選店', 'N店（沒座標）', 'B店', 'C店']);
+  assertEqual('N店（沒座標）的arrival完全不受影響（沒被排進路線試算，也沒被平移邏輯碰到）', newRows[2].arrival, '09:30');
+  assertEqual('N店（沒座標）的其他欄位（stayMin等）也原封不動', newRows[2].stayMin, 10);
+  assertEqual('候選店、B店、C店的計算不受N店干擾（照舊正確）', [newRows[1].arrival, newRows[3].arrival, newRows[4].arrival], ['09:32', '10:25', '11:25']);
+}
+
+// ============================================================
 // 6. 套用：選「最後一站」，插在最後面，其後沒有列需要平移
 // ============================================================
 {
