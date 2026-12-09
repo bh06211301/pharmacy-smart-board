@@ -205,7 +205,10 @@
   }
   .progress-wrap { display: flex; align-items: center; gap: var(--sr-space-4); }
   .progress-track { flex: 1; height: 6px; border-radius: var(--sr-radius-pill); background: var(--sr-bg-track); overflow: hidden; }
-  .progress-fill { height: 100%; background: var(--sr-primary); }
+  /* 2026-12-09 修正：#home-progress-fill 是 <span>（預設 display:inline），inline 元素的
+     width/height 樣式會被瀏覽器忽略，導致 JS 算出的百分比寬度完全不會反映在畫面上（一直是空的）。
+     補 display:block 讓 width 生效；#shelf-expiry-progress-fill 本來就是 <div>，不受影響。 */
+  .progress-fill { display: block; height: 100%; background: var(--sr-primary); }
   /* 進度條「跑不跑得完」顏色（2026-12-07 新增）：沿用 .anchor-hint.tight/.atrisk 同一組色票，
      跟下面 #home-finish-estimate 的提示文字顏色保持一致，不是另外發明一套配色。 */
   .progress-fill.tight { background: var(--sr-billing-soft); }
@@ -4502,12 +4505,17 @@ function fv2VoiceShowSuggest_(row, distKm) {
 }
 // 定位成功才找最近站；沒有定位 API、被拒絕、逾時、或今日行程沒有店有座標，都直接維持
 // 首頁清單原樣（不另外彈窗、不強制選），使用者自己從「全部站點」點「記錄這家」。
+// 2026-12-09 修正：已完成/已跳過的店不該再被建議（同口徑見 TODAY_PLAN_DONE_STATUSES_）——
+// 原本只用「有沒有座標」篩選，導致已經用別的路徑記錄完的店，只要座標上還是最近，每次重開
+// ?voice=1 都會被重新建議一次（根因查證見 2026-12-09 查證報告 P1）。
 function fv2VoiceLocateAndSuggest_(rows) {
   if (!navigator.geolocation) return;
   navigator.geolocation.getCurrentPosition(
     (pos) => {
       const { latitude, longitude } = pos.coords;
-      const withCoord = rows.map(r => ({ row: r, coord: fv2VoiceCoord_(r) })).filter(x => x.coord);
+      const withCoord = rows
+        .filter(r => TODAY_PLAN_DONE_STATUSES_.indexOf(r.status) < 0)
+        .map(r => ({ row: r, coord: fv2VoiceCoord_(r) })).filter(x => x.coord);
       if (!withCoord.length) return;
       withCoord.forEach(x => { x.distKm = haversineKm_(latitude, longitude, x.coord.lat, x.coord.lng); });
       withCoord.sort((a, b) => a.distKm - b.distKm);
