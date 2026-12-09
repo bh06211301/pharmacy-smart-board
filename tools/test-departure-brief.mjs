@@ -44,7 +44,7 @@ const say = (...s) => b(st(...s), dx).text;
 
 assert.equal(say(), [
   '今天有五個站。',
-  '記得帶三號黑色資料夾跟五號白色資料夾，柏仁、良方、美安、禾宥帶對帳單；良方還要整理帳單，下週來整理。',
+  '記得帶三號黑色資料夾跟五號白色資料夾，柏仁、良方、美安、禾宥，這四家需要帶對帳單；良方還要整理帳單，下週來整理。',
   '第一站，柏仁藥局，對帳五張。',
   '這家跑完，後面還有四個站。',
 ].join('\n'));
@@ -65,7 +65,7 @@ const mix = [
 const mx = { followups: [{ storeId: 'C127', item: '確認退貨' }], deliveryCounts: { C127: 2 }, folderColors: { No1: '黃色', No4: '藍色' } };
 assert.equal(b(mix, mx).text, [
   '今天有三個站。',
-  '記得帶一號黃色資料夾跟四號藍色資料夾，松江帶對帳單；仁愛帶老爸的帳；熊羽送兩筆貨、確認退貨；松江還要帶新品試用包。',
+  '記得帶一號黃色資料夾跟四號藍色資料夾，松江需要帶對帳單；仁愛需要帶老爸的帳；熊羽送兩筆貨、確認退貨；松江還要帶新品試用包。',
 ].join('\n'));
 assert.equal(b(mix, { ...mx, mode: 'next' }).text.split('\n')[2], '第一站，熊羽健保藥局，送兩筆貨。要記得確認退貨。');
 assert.equal(b(mix, { ...mx, mode: 'bring' }).text.split('\n').pop(), '第一站是熊羽健保藥局。');
@@ -80,7 +80,7 @@ assert.equal(folderPhrase_([F('No3', { isRecon: false, isDelivery: true, autoTas
 // demo
 const demo = buildDepartureBrief_({ ...DEMO_BRIEF_INPUT_, date: 'd', mode: 'all', demo: true });
 assert.equal(demo.demo, true);
-assert.match(demo.text, /^這是測試資料。\n今天還剩三個站。\n記得帶一號資料夾跟四號資料夾，松江帶對帳單/);
+assert.match(demo.text, /^這是測試資料。\n今天還剩三個站。\n記得帶一號資料夾跟四號資料夾，松江需要帶對帳單/);
 
 assert.equal(b(day, { mode: 'xxx' }).mode, 'all');
 console.log('test-departure-brief: all passed');

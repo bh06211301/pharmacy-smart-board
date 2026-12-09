@@ -236,10 +236,14 @@ export function remindItems_(s) {
 export function groupedTaskPhrases_(stops) {
   const names = arr => arr.map(s => shortName_(s.name)).join('、');
   const phrases = [];
+  // 2026-12-09 使用者：「柏仁、良方、美安、禾宥，這四家需要帶對帳單」
+  const groupPhrase = (arr, what) => arr.length > 1
+    ? `${names(arr)}，這${countZh_(arr.length) || arr.length}家需要帶${what}`
+    : `${names(arr)}需要帶${what}`;
   const recon = stops.filter(s => s.isRecon);
-  if (recon.length) phrases.push(names(recon) + '帶對帳單');
+  if (recon.length) phrases.push(groupPhrase(recon, '對帳單'));
   const dad = stops.filter(s => s.forDad);
-  if (dad.length) phrases.push(names(dad) + '帶老爸的帳');
+  if (dad.length) phrases.push(groupPhrase(dad, '老爸的帳'));
   const extrasOf = s => {
     const extra = [];
     if (/帶/.test(s.purposeNote)) extra.push('帶' + speechify_(s.purposeNote).replace(/^要?帶/, '').replace(/[。；;]+$/, ''));
