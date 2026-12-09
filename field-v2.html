@@ -288,6 +288,12 @@
       </div>
     </div>
     <div class="body-scroll">
+      <!-- 2026-12-09：重新排剩餘站點（依目前位置）。跟進度條/依目前位置建議卡片是不同功能，獨立
+           一個區塊，故意放在 body-scroll 最前面、不跟那兩個現有區塊的行混在一起改，避免跟同時在
+           改首頁進度條/建議卡片的分支衝突。待去站點少於3時隱藏（見 fv2RenderReorderButton_）。 -->
+      <div id="reorder-remaining-wrap" hidden style="margin-bottom:var(--sr-space-4)">
+        <button class="btn" id="reorder-remaining-btn" style="width:100%">重新排剩餘站點（依目前位置）</button>
+      </div>
       <!-- ?voice=1&text=… 語音聽寫文字：還沒進記錄畫面前先暫存在記憶體，這行提示使用者文字已收到 -->
       <div id="voice-text-pending-note" class="dad-note" hidden>已收到語音文字，進入記錄畫面後會帶入</div>
       <!-- ?voice=1 外勤語音捷徑：定位找到最近站時在這裡提示，由使用者按確認才進記錄畫面 -->
@@ -348,7 +354,29 @@
         <div class="center-note">選一家店之後才能算插入位置</div>
       </div>
     </div>
+      <div id="add-stop-submit-status" class="center-note" style="color:var(--sr-danger)"></div>
+    </div>
     <div class="bottombar"><button class="btn primary lg" id="add-stop-submit" disabled>加入今日行程</button></div>
+  </section>
+
+  <!-- ============ 1c. 重新排剩餘站點（依目前位置，預覽） ============ -->
+  <section class="screen" data-screen="1c-reorder-preview">
+    <div class="topbar">
+      <button class="inline-link" id="reorder-preview-cancel-top">← 返回（不套用）</button>
+      <div class="topbar-title" style="margin-top:6px">重新排剩餘站點</div>
+    </div>
+    <div class="body-scroll">
+      <label class="choice selected" style="margin-bottom:var(--sr-space-4)">
+        <input type="checkbox" id="reorder-preview-keep-last" checked>
+        <div>保留目前最後一站固定在最後</div>
+      </label>
+      <div id="reorder-preview-body"><div class="center-note">計算中…</div></div>
+      <div class="center-note" style="margin-top:var(--sr-space-4)">重排不會保留規劃頁的第一站／優先標記（目前「今日行程」資料本身沒有這類順序鎖定欄位，「來源」只記錄這站當初為什麼排進今天，不是順序鎖定）</div>
+    </div>
+    <div class="bottombar">
+      <button class="btn" id="reorder-preview-cancel">取消</button>
+      <button class="btn primary" id="reorder-preview-apply" disabled>套用</button>
+    </div>
   </section>
 
   <!-- ============ 1b. 記錄其他店家（補紀錄／爸爸的店／臨時新店） ============ -->
@@ -722,9 +750,9 @@
 <script src="access-key-client.js"></script>
 <script>
 // ============ 純前端畫面切換，不呼叫任何 API、不讀寫任何試算表/GAS/Worker ============
-const SCREENS = ['1-home', '1a-add-stop', '1b-record-other', '2-arrive', 'shelf-expiry', '3-record-customer', '3b-record-newstore', '4-skip', '4a-nearby', '5-finish'];
+const SCREENS = ['1-home', '1a-add-stop', '1c-reorder-preview', '1b-record-other', '2-arrive', 'shelf-expiry', '3-record-customer', '3b-record-newstore', '4-skip', '4a-nearby', '5-finish'];
 const SCREEN_LABELS = {
-  '1-home': '1 首頁', '1a-add-stop': '1a 加一站', '1b-record-other': '1b 記錄其他店家', '2-arrive': '2 到店',
+  '1-home': '1 首頁', '1a-add-stop': '1a 加一站', '1c-reorder-preview': '1c 重排預覽', '1b-record-other': '1b 記錄其他店家', '2-arrive': '2 到店',
   'shelf-expiry': '店端效期',
   '3-record-customer': '3 記錄-客戶', '3b-record-newstore': '3b 記錄-新店',
   '4-skip': '4 跳過', '4a-nearby': '4a 補一家', '5-finish': '5 收工',
@@ -1422,6 +1450,12 @@ const FV2 = {
   recordSkipMarkToday: false,  // true＝不呼叫fv2MarkTodayStatus_（補記的日期不是今天，或這家不在今日行程）
   recordSkipFunnelResult: false, // true＝不呼叫/api/funnel/result（手動輸入的店沒有篩選分頁id）
   recordManualDad: false,      // true＝手動輸入時勾了「這是老爸的店」，record-newstore-save要補呼叫fv2DadReminderTasks_
+  // 2026-12-09「臨時加一站」補停留分鐘：正本在 planner-config.js 的 PLANNER_CONFIG.visitPurposes，
+  // field-v2.html 沒有引入那份 ES module，改用 GET /api/plan 回應裡已經有的 config.visitPurposes
+  // （worker.js 本來就會把正本原樣塞進去給 planner.html 用，field-v2 這裡只是多讀一次既有欄位，
+  // 不是新開一條資料來源）；讀不到才退回 FV2_VISIT_PURPOSES_STAY_FALLBACK_ 這份跟 planner.html
+  // VISIT_PURPOSES 同步的硬寫副本。
+  visitPurposesConfig: [],
 };
 // 手動輸入的店用這個暫存名稱/地址，讓fv2StoreMeta_查得到（不塞進FV2.planRecommended，避免
 // 污染「新店候選」清單或search比對）；key是fv2DoRecord_進畫面時產生的合成storeId。
@@ -1475,6 +1509,79 @@ async function fv2MarkTodayStatus_(storeId, address, patch, label, requestId, op
   return { ok: true, row: resp.row };
 }
 
+// ---- 整天覆蓋存檔共用（2026-12-09：「臨時加一站」套用、「重新排剩餘站點」套用共用這支）----
+// 跟 fv2MarkTodayStatus_（單列 patch，白名單只開放改狀態/備註/預計到達）不同：這兩個功能要改
+// 「順序」本身（插入新站、或重排剩餘站點），worker.js 的 /api/today-plan/row patch 白名單故意
+// 不開放改順序，避免外勤端誤改今日清單的結構——改順序只能走 planner.html 本來就在用的「整天
+// 覆蓋」端點 POST /api/today-plan（action:saveTodayPlan，找到這天的舊列整批刪除重寫），不是
+// 新開的能力，也不需要改 Worker/GAS。
+// newRowsInOrder：完整一天的列（含已完成/跳過，任意順序皆可），這支函式自己重新編號成連續
+// 整數 1..N 再送出——故意不用小數順序：worker.js／GAS 讀排序用 parseInt(seq)||0，小數會被
+// 截斷成跟旁邊的整數同一組，排序結果要靠「剛好」的陣列順序/stable sort 才會對，不可靠也沒有
+// 任何文件保證，這支整批重寫順序就是用來避免依賴那種巧合。
+function fv2RenumberSeq_(rows) {
+  return rows.map((r, i) => ({ ...r, seq: i + 1 }));
+}
+// clientUpdatedAt 衝突判斷基準：跟 planner.html loadTodayList_（lastTodayPlanUpdatedAt_ = rows
+// 裡最新的 updatedAt）同一套做法，不是另外發明——GAS saveTodayPlan 用這個值跟試算表目前最新的
+// 「更新時間」比對，比它新才代表存檔之間沒有人動過這天的資料。
+function fv2LatestUpdatedAt_(rows) {
+  return rows.reduce((max, r) => (r.updatedAt && (!max || r.updatedAt > max)) ? r.updatedAt : max, null);
+}
+// 2026-12-09 合併前驗證補的修正：「今天不去」把一列標成狀態＝移除，但不是真的從試算表刪掉
+// （還能「放回」），FV2.todayRows 在 fv2LoadAll() 就把這些列過濾掉了（給首頁清單用，移除的站
+// 不該出現在今日清單裡）——如果整天覆蓋只送 FV2.todayRows 衍生出來的列，GAS 會把這天「所有」
+// 舊列刪掉再只寫回送進去的這些列，等於把今天已經移除的站的那一列也一起刪掉，之後再也放不回來
+// （移除紀錄永久消失）。跟 planner.html saveTodayPlanNow_ 的 removedAnchorMarkers_ 同一個做法：
+// 把 FV2.removedToday（今天不去清單）轉成對應的「移除」列格式，跟著整天覆蓋一起送出去，跟
+// planner.html todayListRemovedRowPayload_ 完全同一套欄位（seq/其他欄位留空——移除列本來就
+// 不是今日清單的現役成員，不管排序或拜訪目的，兩邊讀取/排序時也都會把狀態=移除的列濾掉，這些
+// 欄位空著不影響任何既有邏輯）。
+function fv2RemovedTodayRowPayload_(m) {
+  return {
+    seq: '', storeId: m.storeId || '', name: m.name || '', address: m.address || '',
+    types: [], purposes: [], purposeNote: '', autoTask: '', amount: '',
+    stayMin: '', stayManual: false, arrival: '',
+    source: m.source || '錨點', confirmed: false, status: '移除', note: '',
+  };
+}
+async function fv2SaveFullDayPlan_(newRowsInOrder) {
+  const renumbered = fv2RenumberSeq_(newRowsInOrder);
+  const removedRows = (FV2.removedToday || []).map(fv2RemovedTodayRowPayload_);
+  // clientUpdatedAt 同時看過「今天不去」清單自己的 updatedAt——那些列剛才可能才被標記移除過，
+  // 它們的「更新時間」在試算表上一樣算這天「最新的更新時間」之一，GAS 的衝突判斷也是對這天
+  // 全部列（不分狀態）找最新值，client 這邊沒有理由只看 FV2.todayRows 那一半。
+  const clientUpdatedAt = fv2LatestUpdatedAt_([...FV2.todayRows, ...(FV2.removedToday || [])]);
+  const body = {
+    date: FV2.date, rows: [...renumbered, ...removedRows], clientUpdatedAt,
+    sheetName: fv2SheetNameFor_(undefined, '今日行程_TEST'),
+  };
+  let resp;
+  try {
+    resp = await fetch(`${WORKER}/api/today-plan`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+  } catch (e) {
+    return { ok: false, error: `網路錯誤：${e.message}` };
+  }
+  if (resp.conflict) return { ok: false, conflict: true, error: '今日行程剛被桌機改過，請重新整理後再試一次' };
+  if (!resp.success) return { ok: false, error: resp.error || '未知錯誤' };
+  // 回傳只給「現役」列（不含移除標記）——跟 FV2.todayRows 原本的語意一致，移除列不該混進
+  // 首頁清單的本地快取。
+  const rows = renumbered.map(r => ({ ...r, updatedAt: resp.updatedAt }));
+  return { ok: true, rows, updatedAt: resp.updatedAt };
+}
+// 定位逾時/被拒/不支援都回傳 null，不拋錯——呼叫端自己決定要不要退回固定起點，或（重排按鈕）
+// 直接提示失敗、不送出任何請求。
+function fv2GetCurrentPosition_(timeoutMs) {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: timeoutMs || 15000 }
+    );
+  });
+}
+
 function fv2StoreMeta_(storeId) {
   const ph = FV2.pharmacies.find(p => p.id === storeId);
   let rec = FV2.planRecommended.find(r => r.id === storeId);
@@ -1520,8 +1627,11 @@ async function fv2LoadAll() {
     FV2.dadTodos = (todosRes.todos || []).filter(t => t.quadrant === 'dad');
     // 全量待追蹤（階段2 項目5：首頁展開站點用），只留未完成的，依 storeId 篩
     FV2.allFollowups = (followupsRes.followups || []).filter(f => f.status === '未完成');
+    // 2026-12-09：臨時加一站補停留分鐘要用的設定，見 FV2.visitPurposesConfig 宣告處的註解。
+    FV2.visitPurposesConfig = (planRes.config && Array.isArray(planRes.config.visitPurposes)) ? planRes.config.visitPurposes : [];
     FV2.loaded = true;
     fv2RenderHome();
+    fv2RenderReorderButton_();
   } catch (e) {
     // 2026-11-18：只有「第一次載入」失敗才把首頁畫面蓋成錯誤訊息（這時本來就沒資料可看）。
     // 存檔成功後重抓資料失敗（FV2.loaded 已經是 true）不要蓋掉畫面上原本好好的清單，
@@ -3969,23 +4079,208 @@ async function fv2ComputeRouteMinutes_(intermediates, optimize) {
   if (!data.routes?.length) throw new Error('找不到路線');
   return data.routes[0].legs.reduce((sum, leg) => sum + parseInt(leg.duration) / 60, 0);
 }
-async function fv2CalcInsertOptions_(candidateLatLng) {
-  const remaining = fv2RemainingIntermediates_();
-  const candidate = { location: { latLng: candidateLatLng } };
-  const baseMin = remaining.length ? await fv2ComputeRouteMinutes_(remaining, false) : await fv2ComputeRouteMinutes_([], false);
-  const [smartMin, nextMin, lastMin] = await Promise.all([
-    fv2ComputeRouteMinutes_([...remaining, candidate], true),
-    fv2ComputeRouteMinutes_([candidate, ...remaining], false),
-    fv2ComputeRouteMinutes_([...remaining, candidate], false),
-  ]);
-  const now = new Date();
-  const nowMin = now.getHours() * 60 + now.getMinutes();
+// 2026-12-09 全面改寫（見 docs 查證＋使用者補充）：舊版有兩個問題——
+// 1) 「最順路」用 optimizeWaypointOrder:true 交給 Google 自己挑全域最佳解，使用者看不到、也沒辦法
+//    控制實際比較了哪些插入位置，常常跟「馬上去」撞出同一個數字卻不知道為什麼。
+// 2) 套用時完全沒把選的選項換算成「順序」送出：insertRow 沒帶 seq，worker.js todayPlanRowFromClient_
+//    把 `undefined ?? ''` 寫成空字串，Worker/GAS 排序用 parseInt('')||0 讀成 0，新店永遠排最前面，
+//    「最後一站」選了也沒用；而且插入列沒帶停留分鐘／預計到達，fv2WalkRemaining_ 逐列反推時碰到
+//    空值直接整天 dataIncomplete:true，首頁「預估收工」直接消失。
+// 新版改成：逐一枚舉剩餘站點（待去/已到，依現有順序，不重排）之間每個插入位置（含最前/最後，
+// 共 n+1 個），各打一次 optimizeWaypointOrder:false 的固定順序呼叫＋1次不含候選店的 base 呼叫，
+// 共 n+2 次；三個選項（最順路/馬上去/最後一站）都是這組枚舉結果裡的其中一個位置，不再另外多打
+// optimize:true；套用時改用 fv2SaveFullDayPlan_ 整天覆蓋（可以正確改順序），並補上停留分鐘／
+// 預計到達，讓首頁預估收工不會消失。
+
+// 跟 fv2RemainingIntermediates_（4a「順路補一家」在用，只回傳 {location} 陣列）不同，這裡要連
+// row/lat/lng 一起帶著走（算插入位置、建候選店名稱要用），刻意不共用、不去動 4a 既有函式。
+function fv2RemainingStopsWithCoord_(statuses) {
+  return FV2.todayRows
+    .filter(r => statuses.indexOf(r.status) >= 0)
+    .map(r => {
+      const ph = FV2.pharmacies.find(p => p.id === r.storeId);
+      const rec = FV2.planRecommended.find(x => x.id === r.storeId);
+      const lat = ph?.lat ?? rec?.lat, lng = ph?.lng ?? rec?.lng;
+      return { row: r, lat, lng };
+    })
+    .filter(s => s.lat && s.lng);
+}
+function fv2RouteOrigin_(pos) {
+  return pos ? { location: { latLng: { latitude: pos.lat, longitude: pos.lng } } } : { address: ORIGIN_ADDR };
+}
+// 跟 fv2ComputeRouteMinutes_（4a 在用，起終點固定 ORIGIN_ADDR/DEST_ADDR，只回傳總分鐘數）刻意
+// 分開：這裡起點可能是使用者目前位置、終點（重排「保留最後一站」用）可能是某一站的座標，且要
+// 回傳每一段 leg 的分鐘數＋optimize 時的建議順序，不去改 4a 既有那支函式的參數/行為。
+// FieldMask 用 optimizedIntermediateWaypointIndex（camelCase，跟 planner.html 既有可用的寫法
+// 一致）——field-v2 舊版 fv2ComputeRouteMinutes_ 的 FieldMask 寫的是 snake_case
+// optimized_intermediate_waypoint_index，但從沒被讀取過（舊版只加總 duration），這次要真的
+// 讀這個欄位，沿用 planner.html 已經驗證可用的 camelCase 寫法，不重複那個沒被發現的小錯。
+async function fv2ComputeRouteLegs_(origin, intermediates, optimize, destination) {
+  const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json', 'X-Goog-Api-Key': GMAPS_KEY,
+      'X-Goog-FieldMask': optimize ? 'routes.legs.duration,routes.optimizedIntermediateWaypointIndex' : 'routes.legs.duration',
+    },
+    body: JSON.stringify({
+      origin, destination: destination || { address: DEST_ADDR }, intermediates,
+      travelMode: 'DRIVE', optimizeWaypointOrder: !!optimize,
+    }),
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(`Routes API HTTP ${res.status}：${errBody.error?.message || '未知錯誤'}`);
+  }
+  const data = await res.json();
+  if (!data.routes?.length) throw new Error('找不到路線');
+  const route = data.routes[0];
+  const legs = route.legs.map(l => parseInt(l.duration) / 60);
+  // workMin：扣掉最後一段「→destination」的工作路段總時間（legs 長度一定是 intermediates.length+1，
+  // 最後一個固定是「最後一個中繼點→destination」）。「收工」在這個 app 的既有口徑（worker.js
+  // approxFinishTimeFromRows_）是「最後一站的離店時間」，不是「真的到家時間」——如果拿含
+  // 回家這段的 totalMin 去比較「插在最後面」跟「插在中間」兩種位置的車程增量，會混入「候選店→
+  // 回家」跟「原本最後一站→回家」這兩段不相等的車程差，兩個位置比出來的 deltaMin 不是同一個
+  // 基準，插在最後面那個選項的推後分鐘會算錯（見 tools/test-field-v2-insert-options.mjs case 7
+  // 的推導）。workMin 只加總「工作路段」（origin→…→最後一個中繼點，不含回家），拿 workMin 互相
+  // 比較才是同一個基準。
+  const workMin = legs.slice(0, -1).reduce((s, m) => s + m, 0);
+  return { legs, totalMin: legs.reduce((s, m) => s + m, 0), workMin, order: route.optimizedIntermediateWaypointIndex || null };
+}
+
+// ---- 純邏輯（可單測，不含任何 fetch/geolocation）----
+// 給定每個插入位置（0..n）的總車程，算出三個選項。legsByPosition[p] = { totalMin, legToCandidate }，
+// p=0..remaining.length（p===remaining.length 代表插在最後面）。stayCandidate：候選店這次預設
+// 停留分鐘。homeFinishMin：首頁目前的預估收工分鐘數（null＝首頁本身資料不全，這裡也不硬算一個
+// 假的，finishMin 整個回 null，呼叫端自己決定怎麼顯示）。
+function fv2BuildInsertOptions_(remaining, legsByPosition, baseMin, homeFinishMin, stayCandidate) {
+  const n = remaining.length;
+  const enumerated = legsByPosition.map((leg, p) => ({ position: p, deltaMin: Math.round(leg.totalMin - baseMin), legToCandidate: leg.legToCandidate }));
+  let smart = enumerated[0];
+  enumerated.forEach(e => { if (e.deltaMin < smart.deltaMin) smart = e; });
+  const next = enumerated[0];
+  const last = enumerated[n];
+  function placeLabel(p) {
+    if (p === 0) return '最前面（馬上去）';
+    if (p === n) return '最後面';
+    return `插在「${remaining[p - 1].row.name}」之後`;
+  }
+  function build(key, e, labelText) {
+    const pushBackMin = e.deltaMin + stayCandidate;
+    const finishMin = homeFinishMin === null ? null : homeFinishMin + pushBackMin;
+    let sameAsLabel = '';
+    if (key === 'smart') {
+      if (e.position === next.position) sameAsLabel = '與「馬上去」相同';
+      else if (e.position === last.position) sameAsLabel = '與「最後一站」相同';
+    }
+    return {
+      key, label: labelText, position: e.position, deltaMin: e.deltaMin, stayCandidate,
+      pushBackMin, finishMin, placeLabel: placeLabel(e.position), sameAsLabel, legToCandidate: e.legToCandidate,
+    };
+  }
   return [
-    { key: 'smart', label: '最順路的位置', deltaMin: Math.round(smartMin - baseMin), finishMin: nowMin + smartMin },
-    { key: 'next', label: '馬上去（下一站）', deltaMin: Math.round(nextMin - baseMin), finishMin: nowMin + nextMin },
-    { key: 'last', label: '最後一站', deltaMin: Math.round(lastMin - baseMin), finishMin: nowMin + lastMin },
+    build('smart', smart, '最順路的位置'),
+    build('next', next, '馬上去（下一站）'),
+    build('last', last, '最後一站'),
   ];
 }
+// 套用：把候選店插進 todayRows 的「待去/已到」子序列指定位置，其餘列（已完成/跳過，以及沒有
+// 座標被排除在這次路線試算外的待去/已到列）絕對位置完全不動。插入點之後的列全部往後平移
+// deltaMin+stayCandidate 分鐘——不管這段新增的車程實際怎麼在「前一站→候選店」「候選店→下一站」
+// 兩段之間分配，兩段相加一定等於 deltaMin（見回報的代數推導），每一站的累加時間只看「總共多出來
+// 多少時間」，跟怎麼切分無關；候選店自己的「預計到達」用 legToCandidate（Routes API 這次呼叫就
+// 回傳的那一段 leg，精確值，不是用 deltaMin 推算的近似值）。
+function fv2ApplyInsert_(todayRows, remainingStops, position, candidateRow, option, homeBaselineMin) {
+  const keyOf = r => r.storeId || r.address;
+  const remainingKeys = remainingStops.map(s => keyOf(s.row));
+  const remainingIdxInFull = todayRows.map((r, i) => (remainingKeys.indexOf(keyOf(r)) >= 0 ? i : -1)).filter(i => i >= 0);
+  const insertAtFullIdx = position === 0 ? remainingIdxInFull[0] : remainingIdxInFull[position - 1] + 1;
+  const newRows = todayRows.map(r => ({ ...r }));
+  const prevArrivalBase = position === 0
+    ? homeBaselineMin
+    : (fv2HHMMToMin_(newRows[remainingIdxInFull[position - 1]].arrival) + (fv2NumOrNull_(newRows[remainingIdxInFull[position - 1]].stayMin) || 0));
+  const candidate = {
+    ...candidateRow,
+    stayMin: option.stayCandidate,
+    stayManual: false,
+    arrival: (prevArrivalBase !== null && prevArrivalBase !== undefined) ? minutesToHHMM_(prevArrivalBase + option.legToCandidate) : '',
+    status: '待去',
+  };
+  newRows.splice(insertAtFullIdx, 0, candidate);
+  const shiftMin = option.deltaMin + option.stayCandidate;
+  for (let i = position; i < remainingIdxInFull.length; i++) {
+    const idx = remainingIdxInFull[i] + 1; // splice 讓它們的絕對 index 都後移一位
+    const row = newRows[idx];
+    const m = fv2HHMMToMin_(row.arrival);
+    if (m !== null) row.arrival = minutesToHHMM_(m + shiftMin);
+  }
+  return fv2RenumberSeq_(newRows);
+}
+
+// ---- 1a 真正打 API 的呼叫端（跟上面的純邏輯分開，方便單測）----
+// 候選店選定後呼叫一次：抓剩餘站點、嘗試取得目前位置（取不到就退回公司地址）、枚舉 n+1 個插入
+// 位置＋1 次 base，回傳原始試算資料（不含 stayCandidate——停留分鐘要看使用者選的「去做什麼」，
+// 可能之後還會改選，不要每次改選都重新打 API，見 fv2RenderInsertOptions_）。
+async function fv2FetchInsertRouteData_(candidateLatLng) {
+  const remaining = fv2RemainingStopsWithCoord_(['待去', '已到']);
+  // 2026-12-10 合併前驗證補：缺座標的待去/已到站會被 fv2RemainingStopsWithCoord_ 排除在路線
+  // 試算外——它們在套用時維持原本絕對位置不動（fv2ApplyInsert_ 本來就只動 remainingStops 這個
+  // 子序列，見該函式註解），這裡只是算出「有幾家」給畫面提示用，不影響排除邏輯本身。
+  const noCoordCount = FV2.todayRows.filter(r => ['待去', '已到'].indexOf(r.status) >= 0).length - remaining.length;
+  const pos = await fv2GetCurrentPosition_();
+  const origin = fv2RouteOrigin_(pos);
+  const candidate = { location: { latLng: candidateLatLng } };
+  const remainingLoc = remaining.map(s => ({ location: { latLng: { latitude: s.lat, longitude: s.lng } } }));
+  const baseRoute = await fv2ComputeRouteLegs_(origin, remainingLoc, false);
+  const legsByPosition = [];
+  for (let p = 0; p <= remaining.length; p++) {
+    const intermediates = [...remainingLoc.slice(0, p), candidate, ...remainingLoc.slice(p)];
+    const r = await fv2ComputeRouteLegs_(origin, intermediates, false);
+    // 用 workMin（不含回家那一段）比較，不是 totalMin——見 fv2ComputeRouteLegs_ 內的註解：插在
+    // 最後面時「候選店→回家」跟「原本最後一站→回家」車程不相等，混進 totalMin 比較會讓「最後
+    // 一站」選項的推後分鐘算錯。
+    legsByPosition.push({ totalMin: r.workMin, legToCandidate: r.legs[p] });
+  }
+  const nowMin = (() => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); })();
+  const homeProj = fv2WalkRemaining_(FV2.todayRows, nowMin, FV2.savedDepartMin);
+  const projOk = !homeProj.dataIncomplete && !homeProj.allDone;
+  return {
+    remaining, legsByPosition, baseMin: baseRoute.workMin,
+    homeFinishMin: projOk ? homeProj.finishMin : null,
+    homeBaselineMin: projOk ? homeProj.baseline : nowMin,
+    usedCurrentPosition: !!pos, noCoordCount,
+  };
+}
+function fv2CurrentStayCandidate_() {
+  const selected = Array.from(document.querySelectorAll('#add-stop-purposes .chip.selected')).map(c => c.dataset.value);
+  const cfg = FV2.visitPurposesConfig.length ? FV2.visitPurposesConfig : FV2_VISIT_PURPOSES_STAY_FALLBACK_;
+  const mins = selected.map(key => (cfg.find(c => c.key === key) || {}).stayMin).filter(v => typeof v === 'number');
+  return mins.length ? Math.max(...mins) : 20; // 還沒選任何目的時先用「例行拜訪」的 20 分當預設
+}
+let fv2InsertCalc_ = null;   // fv2FetchInsertRouteData_ 的原始結果（打過一次 API 後快取）
+let fv2InsertOptions_ = null; // 目前畫面上顯示的三個選項（含候選店套用時要用的 legToCandidate/deltaMin）
+function fv2RenderInsertOptions_() {
+  const optsEl = document.getElementById('add-stop-insert-options');
+  if (!fv2InsertCalc_ || !optsEl) return;
+  const stayCandidate = fv2CurrentStayCandidate_();
+  const options = fv2BuildInsertOptions_(fv2InsertCalc_.remaining, fv2InsertCalc_.legsByPosition, fv2InsertCalc_.baseMin, fv2InsertCalc_.homeFinishMin, stayCandidate);
+  fv2InsertOptions_ = options;
+  const originNote = fv2InsertCalc_.usedCurrentPosition ? '' : '<div class="center-note">未取得目前位置，以公司為起點</div>';
+  const noCoordNote = fv2InsertCalc_.noCoordCount > 0 ? `<div class="center-note">${fv2InsertCalc_.noCoordCount} 站缺座標，位置維持不動</div>` : '';
+  optsEl.innerHTML = originNote + noCoordNote + options.map((o, i) => `
+    <label class="choice${i === 0 ? ' selected' : ''}">
+      <input type="radio" name="insert" value="${o.key}" ${i === 0 ? 'checked' : ''}>
+      <div>
+        <div>${escapeHtml_(o.label)}</div>
+        <div class="stop-sub">${escapeHtml_(o.placeLabel)}${o.sameAsLabel ? '（' + escapeHtml_(o.sameAsLabel) + '）' : ''}</div>
+        <div class="stop-sub">收工時間${o.pushBackMin <= 0 ? '不變' : '推後 ' + o.pushBackMin + ' 分'}${o.finishMin !== null ? '：約 ' + minutesToHHMM_(o.finishMin) : '（首頁預估收工目前無法計算，這裡也無法顯示絕對時間）'}</div>
+      </div>
+    </label>`).join('');
+  document.getElementById('add-stop-submit').disabled = false;
+}
+// 選了「去做什麼」之後重算停留分鐘＋三個選項的文字——只是重跑上面的純邏輯，不重打 Routes API。
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#add-stop-purposes .chip')) fv2RenderInsertOptions_();
+});
 
 // 1a 搜尋（正式客戶＋開發中新店，用店名 includes 比對，純前端）
 let fv2SelectedCandidate = null;
@@ -4008,46 +4303,230 @@ document.addEventListener('click', async (e) => {
   const m = pool.find(x => x.id === row.dataset.candidate);
   if (!m) return;
   fv2SelectedCandidate = m;
+  fv2InsertCalc_ = null;
+  fv2InsertOptions_ = null;
   const optsEl = document.getElementById('add-stop-insert-options');
+  const statusEl = document.getElementById('add-stop-submit-status');
+  if (statusEl) statusEl.textContent = '';
+  document.getElementById('add-stop-submit').disabled = true;
   if (!m.lat || !m.lng) {
     optsEl.innerHTML = '<div class="center-note">這家店沒有座標快取，階段1骨架不處理即時地理編碼，無法試算插入位置</div>';
-    document.getElementById('add-stop-submit').disabled = true;
     return;
   }
-  optsEl.innerHTML = '<div class="center-note">呼叫 Routes API 試算中…</div>';
+  optsEl.innerHTML = '<div class="center-note">試算中（含取得目前位置）…</div>';
   try {
-    const options = await fv2CalcInsertOptions_({ latitude: m.lat, longitude: m.lng });
-    optsEl.innerHTML = options.map((o, i) => `
-      <label class="choice${i === 0 ? ' selected' : ''}">
-        <input type="radio" name="insert" value="${o.key}" ${i === 0 ? 'checked' : ''}>
-        <div><div>${escapeHtml_(o.label)}</div><div class="stop-sub">收工時間${o.deltaMin <= 0 ? '不變' : '推後 ' + o.deltaMin + ' 分'}：約 ${minutesToHHMM_(o.finishMin)}</div></div>
-      </label>`).join('');
-    document.getElementById('add-stop-submit').disabled = false;
+    fv2InsertCalc_ = await fv2FetchInsertRouteData_({ latitude: m.lat, longitude: m.lng });
+    fv2RenderInsertOptions_();
   } catch (err) {
-    optsEl.innerHTML = `<div class="center-note">Routes API 試算失敗：${escapeHtml_(err.message)}</div>`;
+    fv2InsertCalc_ = null;
+    optsEl.innerHTML = `<div class="center-note">Routes API 試算失敗：${escapeHtml_(err.message)}，請重新選一次店家再試</div>`;
   }
 });
 document.getElementById('add-stop-submit')?.addEventListener('click', async () => {
-  if (!fv2SelectedCandidate) return;
-  const purposes = Array.from(document.querySelectorAll('#add-stop-purposes .chip.selected')).map(c => c.dataset.value);
-  const insertRow = {
-    storeId: fv2SelectedCandidate.type === 'customer' ? fv2SelectedCandidate.id : '',
-    name: fv2SelectedCandidate.name, address: '', purposes, source: '錨點', status: '待去',
-  };
-  const body = {
-    date: FV2.date, storeId: insertRow.storeId || undefined, address: insertRow.storeId ? undefined : fv2SelectedCandidate.name,
-    insertRow, requestId: genRequestId_(), sheetName: fv2SheetNameFor_(undefined, '今日行程_TEST'),
-  };
-  console.log('[field-v2] 加入今日行程準備送出的payload：', body);
-  await fetch(`${WORKER}/api/today-plan/row`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  fv2Toast_('已加入今日行程');
-  // 2026-11-18：新加的這一站本來就不在本地的 FV2.todayRows 裡，一定要重抓才會出現在清單上。
+  if (!fv2SelectedCandidate || !fv2InsertCalc_ || !fv2InsertOptions_) return;
+  const btn = document.getElementById('add-stop-submit');
+  if (btn.disabled) return;
+  const statusEl = document.getElementById('add-stop-submit-status');
+  btn.disabled = true;
+  btn.textContent = '送出中…';
+  if (statusEl) statusEl.textContent = '';
   try {
-    await fv2LoadAll();
+    const chosenKey = document.querySelector('input[name="insert"]:checked')?.value || 'smart';
+    const option = fv2InsertOptions_.find(o => o.key === chosenKey) || fv2InsertOptions_[0];
+    const purposes = Array.from(document.querySelectorAll('#add-stop-purposes .chip.selected')).map(c => c.dataset.value);
+    const candidateRow = {
+      storeId: fv2SelectedCandidate.type === 'customer' ? fv2SelectedCandidate.id : '',
+      name: fv2SelectedCandidate.name, address: '', purposes, source: '錨點',
+    };
+    const newRows = fv2ApplyInsert_(FV2.todayRows, fv2InsertCalc_.remaining, option.position, candidateRow, option, fv2InsertCalc_.homeBaselineMin);
+    const saveRes = await fv2SaveFullDayPlan_(newRows);
+    if (!saveRes.ok) {
+      const msg = (saveRes.conflict ? '衝突：' : '失敗：') + saveRes.error;
+      if (statusEl) statusEl.textContent = msg; else fv2Toast_('加入今日行程' + msg, true);
+      return;
+    }
+    FV2.todayRows = saveRes.rows;
+    fv2Toast_('已加入今日行程');
+    fv2RenderHome();
+    fv2RenderReorderButton_();
+    showScreen('1-home');
   } catch (e) {
-    fv2Toast_('已加入今日行程，清單更新失敗，請手動重新整理', true);
+    const msg = '送出失敗（網路錯誤）：' + e.message;
+    if (statusEl) statusEl.textContent = msg; else fv2Toast_('加入今日行程' + msg, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '加入今日行程';
   }
+});
+
+// ============================================================
+// 「重新排剩餘站點」（2026-12-09）：只動「待去」狀態的站（已到／完成／跳過的站原封不動），
+// 依目前位置跑一次 optimizeWaypointOrder:true，先預覽、使用者按「套用」才真的寫入，可還原。
+// ============================================================
+
+// ---- 純邏輯（可單測）----
+// 依新順序（newOrderIds）逐站累加（leg+stayMin）算出新的 arrival；非待去列、以及待去但沒有座標
+// （被排除在這次路線試算外）的列完全不動——用「原本在 todayRows 裡的絕對位置」去填，不是整批
+// 搬到最前面或最後面（萬一哪天清單允許「先跳過一站、之後又跳回去完成」這種穿插情況，這樣才不會
+// 把中間那些已完成/跳過的列擠到別的地方）。
+function fv2BuildReorderedRows_(todayRows, newOrderIds, legs, baselineMin) {
+  const keyOf = r => r.storeId || r.address;
+  const pendingSlotIdx = todayRows.map((r, i) => (newOrderIds.indexOf(keyOf(r)) >= 0 ? i : -1)).filter(i => i >= 0);
+  const byKey = {}; todayRows.forEach(r => { byKey[keyOf(r)] = r; });
+  const rows = todayRows.map(r => ({ ...r }));
+  let cum = baselineMin;
+  newOrderIds.forEach((key, i) => {
+    const slot = pendingSlotIdx[i];
+    const row = { ...byKey[key] };
+    cum += legs[i];
+    row.arrival = minutesToHHMM_(cum);
+    cum += (fv2NumOrNull_(row.stayMin) || 0);
+    rows[slot] = row;
+  });
+  return { rows: fv2RenumberSeq_(rows), finishMin: cum };
+}
+function fv2ReorderPreviewDiff_(oldPendingRows, newPendingRows, oldFinishMin, newFinishMin) {
+  return {
+    oldOrder: oldPendingRows.map(r => r.name),
+    newOrder: newPendingRows.map(r => r.name),
+    oldFinishMin, newFinishMin,
+    deltaMin: (newFinishMin !== null && oldFinishMin !== null) ? Math.round(newFinishMin - oldFinishMin) : null,
+  };
+}
+function fv2RenderReorderPreviewHtml_(diff) {
+  const oldTxt = diff.oldOrder.map((n, i) => `${i + 1}. ${escapeHtml_(n)}`).join('<br>');
+  const newTxt = diff.newOrder.map((n, i) => `${i + 1}. ${escapeHtml_(n)}`).join('<br>');
+  const oldFinishTxt = diff.oldFinishMin !== null ? minutesToHHMM_(diff.oldFinishMin) : '—';
+  const newFinishTxt = diff.newFinishMin !== null ? minutesToHHMM_(diff.newFinishMin) : '—';
+  const deltaTxt = diff.deltaMin === null ? '首頁預估收工目前無法計算，無法比較'
+    : diff.deltaMin === 0 ? '收工時間不變'
+    : diff.deltaMin > 0 ? `收工時間會推後 ${diff.deltaMin} 分` : `收工時間會提早 ${-diff.deltaMin} 分`;
+  return `
+    <div class="stop-row"><div class="stop-main"><div class="section-label">原順序</div><div class="stop-sub">${oldTxt}</div><div class="stop-sub">預估收工 ${oldFinishTxt}</div></div></div>
+    <div class="stop-row"><div class="stop-main"><div class="section-label">新順序</div><div class="stop-sub">${newTxt}</div><div class="stop-sub">預估收工 ${newFinishTxt}</div></div></div>
+    <div class="center-note">${escapeHtml_(deltaTxt)}</div>`;
+}
+
+// ---- 呼叫端（打 API、操作畫面）----
+function fv2RenderReorderButton_() {
+  const wrap = document.getElementById('reorder-remaining-wrap');
+  if (!wrap) return;
+  const pending = FV2.todayRows.filter(r => r.status === '待去');
+  wrap.hidden = pending.length < 3;
+}
+let fv2ReorderPos_ = null;          // 這次重排用的目前位置（進預覽畫面時量一次，之後切換「保留最後一站」不再重量）
+let fv2ReorderPreviewResult_ = null; // { newRows, diff }，套用時用
+let fv2ReorderLastTriggerAt_ = 0;    // 10 秒內不重複觸發
+async function fv2RenderReorderPreview_() {
+  const bodyEl = document.getElementById('reorder-preview-body');
+  const applyBtn = document.getElementById('reorder-preview-apply');
+  fv2ReorderPreviewResult_ = null;
+  applyBtn.disabled = true;
+  bodyEl.innerHTML = '<div class="center-note">呼叫 Routes API 試算中…</div>';
+  const pending = fv2RemainingStopsWithCoord_(['待去']);
+  if (pending.length < 2) {
+    bodyEl.innerHTML = '<div class="center-note">待去站點不足（沒有座標快取或數量不足），無法重排</div>';
+    return;
+  }
+  const keepLast = document.getElementById('reorder-preview-keep-last').checked;
+  try {
+    const origin = fv2RouteOrigin_(fv2ReorderPos_);
+    let orderedStops, legs;
+    if (keepLast) {
+      const lastStop = pending[pending.length - 1];
+      const candidates = pending.slice(0, -1);
+      if (!candidates.length) {
+        orderedStops = [lastStop];
+        legs = [(await fv2ComputeRouteLegs_(origin, [], false, { location: { latLng: { latitude: lastStop.lat, longitude: lastStop.lng } } })).legs[0]];
+      } else {
+        const locs = candidates.map(s => ({ location: { latLng: { latitude: s.lat, longitude: s.lng } } }));
+        const dest = { location: { latLng: { latitude: lastStop.lat, longitude: lastStop.lng } } };
+        const r = await fv2ComputeRouteLegs_(origin, locs, true, dest);
+        const order = (Array.isArray(r.order) && r.order.length === candidates.length) ? r.order : candidates.map((_, i) => i);
+        orderedStops = [...order.map(i => candidates[i]), lastStop];
+        legs = r.legs; // 長度 = candidates.length+1，最後一段正是「→lastStop」，剛好對上 orderedStops
+      }
+    } else {
+      const locs = pending.map(s => ({ location: { latLng: { latitude: s.lat, longitude: s.lng } } }));
+      const r = await fv2ComputeRouteLegs_(origin, locs, true); // destination 預設 DEST_ADDR（住家）
+      const order = (Array.isArray(r.order) && r.order.length === pending.length) ? r.order : pending.map((_, i) => i);
+      orderedStops = order.map(i => pending[i]);
+      legs = r.legs.slice(0, pending.length); // 最後一段是「→住家」，不算進任何一站的到達時間（跟
+      // worker.js approxFinishTimeFromRows_ 同一個「收工＝最後一站的離店時間，不是真的到家時間」口徑）
+    }
+    const nowMin = (() => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); })();
+    const homeProj = fv2WalkRemaining_(FV2.todayRows, nowMin, FV2.savedDepartMin);
+    const projOk = !homeProj.dataIncomplete && !homeProj.allDone;
+    const baselineMin = projOk ? homeProj.baseline : nowMin;
+    const newOrderIds = orderedStops.map(s => s.row.storeId || s.row.address);
+    const built = fv2BuildReorderedRows_(FV2.todayRows, newOrderIds, legs, baselineMin);
+    const diff = fv2ReorderPreviewDiff_(pending.map(s => s.row), orderedStops.map(s => s.row), projOk ? homeProj.finishMin : null, built.finishMin);
+    fv2ReorderPreviewResult_ = { newRows: built.rows, diff };
+    // 2026-12-10 合併前驗證補：缺座標的待去站一樣被排除在這次路線試算外，維持原本絕對位置
+    // 不動（fv2BuildReorderedRows_ 只覆寫 newOrderIds 對應到的槓位，其餘列原封不動，見該函式
+    // 註解），這裡算出「有幾家」給畫面提示。
+    const noCoordCount = FV2.todayRows.filter(r => r.status === '待去').length - pending.length;
+    const noCoordNote = noCoordCount > 0 ? `<div class="center-note">${noCoordCount} 站缺座標，位置維持不動</div>` : '';
+    bodyEl.innerHTML = noCoordNote + fv2RenderReorderPreviewHtml_(diff);
+    applyBtn.disabled = false;
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="center-note">Routes API 試算失敗：${escapeHtml_(err.message)}，請重試（沒有異動任何資料）</div>`;
+  }
+}
+document.getElementById('reorder-remaining-btn')?.addEventListener('click', async () => {
+  if (Date.now() - fv2ReorderLastTriggerAt_ < 10000) return;
+  fv2ReorderLastTriggerAt_ = Date.now();
+  const btn = document.getElementById('reorder-remaining-btn');
+  btn.disabled = true;
+  btn.textContent = '定位中…';
+  const pos = await fv2GetCurrentPosition_();
+  btn.disabled = false;
+  btn.textContent = '重新排剩餘站點（依目前位置）';
+  if (!pos) {
+    fv2Toast_('無法取得目前位置，重新排需要定位才能計算（已取消，沒有送出任何請求）', true);
+    return;
+  }
+  fv2ReorderPos_ = pos;
+  document.getElementById('reorder-preview-keep-last').checked = true;
+  showScreen('1c-reorder-preview');
+  await fv2RenderReorderPreview_();
+});
+document.getElementById('reorder-preview-keep-last')?.addEventListener('change', () => { fv2RenderReorderPreview_(); });
+document.getElementById('reorder-preview-cancel')?.addEventListener('click', () => {
+  fv2ReorderPreviewResult_ = null;
   showScreen('1-home');
+});
+document.getElementById('reorder-preview-cancel-top')?.addEventListener('click', () => {
+  fv2ReorderPreviewResult_ = null;
+  showScreen('1-home');
+});
+document.getElementById('reorder-preview-apply')?.addEventListener('click', async () => {
+  if (!fv2ReorderPreviewResult_) return;
+  const btn = document.getElementById('reorder-preview-apply');
+  btn.disabled = true;
+  btn.textContent = '套用中…';
+  const oldRows = FV2.todayRows.map(r => ({ ...r })); // 還原用快照（套用前的完整順序＋時間）
+  const saveRes = await fv2SaveFullDayPlan_(fv2ReorderPreviewResult_.newRows);
+  if (!saveRes.ok) {
+    fv2Toast_((saveRes.conflict ? '衝突：' : '套用失敗：') + saveRes.error, true);
+    btn.disabled = false;
+    btn.textContent = '套用';
+    return;
+  }
+  FV2.todayRows = saveRes.rows;
+  fv2ReorderPreviewResult_ = null;
+  fv2RenderHome();
+  fv2RenderReorderButton_();
+  showScreen('1-home');
+  btn.disabled = false;
+  btn.textContent = '套用';
+  fv2ToastUndo_('已重新排剩餘站點', async () => {
+    const undoRes = await fv2SaveFullDayPlan_(oldRows);
+    if (!undoRes.ok) { fv2Toast_('還原失敗：' + undoRes.error, true); return; }
+    FV2.todayRows = undoRes.rows;
+    fv2RenderHome();
+    fv2RenderReorderButton_();
+  });
 });
 
 // ---- 1b. 記錄其他店家（補紀錄／爸爸還沒建檔的店／臨時遇到新店，2026-11-19）----
@@ -4474,6 +4953,14 @@ document.getElementById('finish-confirm-btn').addEventListener('click', () => {
 const FV2_VISIT_PURPOSES = ['例行拜訪', '新店開發', '送貨', '對帳請款', '介紹新品', '其他'];
 document.getElementById('add-stop-purposes').innerHTML = FV2_VISIT_PURPOSES
   .map((p, i) => `<span class="chip${i === 0 ? ' selected' : ''}" data-value="${escapeHtml_(p)}">${escapeHtml_(p)}</span>`).join('');
+// 2026-12-09「臨時加一站」補停留分鐘：正本在 planner-config.js 的 PLANNER_CONFIG.visitPurposes
+// （FV2.visitPurposesConfig 從 GET /api/plan 的 config.visitPurposes 讀得到時優先用那份，見
+// fv2LoadAll），這份只是讀不到時的退回副本，跟上面 FV2_VISIT_PURPOSES 同一個「暫時先照抄一份」
+// 慣例，數值跟 planner-config.js 完全一致：例行拜訪20/新店開發15/送貨10/對帳請款30/介紹新品20/其他20。
+const FV2_VISIT_PURPOSES_STAY_FALLBACK_ = [
+  { key: '例行拜訪', stayMin: 20 }, { key: '新店開發', stayMin: 15 }, { key: '送貨', stayMin: 10 },
+  { key: '對帳請款', stayMin: 30 }, { key: '介紹新品', stayMin: 20 }, { key: '其他', stayMin: 20 },
+];
 
 // ============================================================
 // ?voice=1 外勤語音捷徑：iPhone 捷徑開網址直接進記錄畫面用。純讀取＋前端算距離，不新增任何
