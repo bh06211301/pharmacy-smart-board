@@ -205,7 +205,10 @@
   }
   .progress-wrap { display: flex; align-items: center; gap: var(--sr-space-4); }
   .progress-track { flex: 1; height: 6px; border-radius: var(--sr-radius-pill); background: var(--sr-bg-track); overflow: hidden; }
-  .progress-fill { height: 100%; background: var(--sr-primary); }
+  /* 2026-12-09 修正：#home-progress-fill 是 <span>（預設 display:inline），inline 元素的
+     width/height 樣式會被瀏覽器忽略，導致 JS 算出的百分比寬度完全不會反映在畫面上（一直是空的）。
+     補 display:block 讓 width 生效；#shelf-expiry-progress-fill 本來就是 <div>，不受影響。 */
+  .progress-fill { display: block; height: 100%; background: var(--sr-primary); }
   /* 進度條「跑不跑得完」顏色（2026-12-07 新增）：沿用 .anchor-hint.tight/.atrisk 同一組色票，
      跟下面 #home-finish-estimate 的提示文字顏色保持一致，不是另外發明一套配色。 */
   .progress-fill.tight { background: var(--sr-billing-soft); }
