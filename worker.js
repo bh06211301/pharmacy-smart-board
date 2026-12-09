@@ -3571,6 +3571,7 @@ async function handleDepartureBrief(request, env, ctx) {
   const nameToId = {};
   rows.forEach(r => { if (r.storeId && r.name) nameToId[normalizeStoreNameForBrief_(r.name)] = r.storeId; });
   const latestVisit = {};
+  const visitedToday = new Set();
   const todayKey = dy * 10000 + dm * 100 + dd;
   const vc = visitSheet.colMap || {};
   (visitSheet.rows || []).forEach(row => {
@@ -3581,7 +3582,8 @@ async function handleDepartureBrief(request, env, ctx) {
     const [vy, vm, vd] = d.split('/').map(n => parseInt(n, 10));
     if (!vy) return;
     const key = vy * 10000 + vm * 100 + vd;
-    if (key >= todayKey) return; // 今天（含）以後的不算「上次」
+    if (key === todayKey) { visitedToday.add(id); return; }
+    if (key > todayKey) return; // 今天（含）以後的不算「上次」
     if (!latestVisit[id] || key >= latestVisit[id].key) latestVisit[id] = { key, content: String(row.c[vc['拜訪內容']]?.v ?? '') };
   });
   const nextReminders = {};
@@ -3592,6 +3594,9 @@ async function handleDepartureBrief(request, env, ctx) {
   // 2026-12-08：帳單資料夾＝分區（No1~No7，跟 planner「今天可以跑的區」同一套 regionGroupOf_），
   // 從今日行程的地址拆出縣市＋行政區判斷，不另外讀客戶表。
   rows.forEach(r => { r.regionKey = regionKeyOfAddress_(r.address); });
+  // 2026-12-09：今天已經有拜訪紀錄、但今日行程狀態還是「待去」的店（例如用舊 app 記錄、或沒按完成），
+  // 出發清單一律當作已完成，避免一直被當成「還沒出發」重唸全天。只影響這支唸稿，不回寫今日行程。
+  rows.forEach(r => { if ((r.status || '待去') === '待去' && r.storeId && visitedToday.has(r.storeId)) r.status = '完成'; });
   const brief = buildDepartureBrief_({ date, rows, followups, rules, mode, deliveryCounts, nextReminders, folderColors: PLANNER_CONFIG.folderColors });
   if (url.searchParams.get('format') === 'text') {
     return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
