@@ -6,10 +6,13 @@
 <title>field-v2 外勤模式（測試中）</title>
 <link rel="stylesheet" href="design-tokens.css">
 <style>
-  /* ============ 開發用骨架切換列（不是正式設計的一部分，截圖時可以忽略這條） ============ */
+  /* ============ 開發用骨架切換列（不是正式設計的一部分，截圖時可以忽略這條） ============
+     2026-12-10 修：預設少了 display:none，導致沒帶 ?dev=1 時也會顯示一條空的黑色細條
+     （JS 只在 ?dev=1 時把它設成 flex 並塞按鈕進去，從來沒有把「不是 dev 模式」的狀態設回隱藏）。 */
   #dev-switch {
+    display: none;
     position: sticky; top: 0; z-index: 100;
-    display: flex; flex-wrap: wrap; gap: 4px;
+    flex-wrap: wrap; gap: 4px;
     background: #222; padding: calc(8px + env(safe-area-inset-top, 0px)) 8px 8px; font-size: 11px;
   }
   #dev-switch button {
@@ -18,26 +21,12 @@
   }
   #dev-switch button.active { background: var(--sr-primary); color: #fff; border-color: var(--sr-primary); }
 
+  /* 2026-12-10：正式模式改成不顯示任何標籤（原本角落灰色「正式」小標示移除），
+     只有 ?test=1 才顯示下面這條醒目橫幅——沒有標籤本身就代表「現在是正式環境」。 */
   #fv2-test-banner {
     display: none;
     text-align: center; font-size: 12px; font-weight: 700;
     padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px; background: #ffb400; color: #1a1a1a;
-  }
-  /* 正式模式角落小標示——跟測試模式的大橫幅刻意反差明顯（一個佔滿版面寬度顯眼示警，一個
-     只是角落小提示），避免兩種狀態在畫面上看起來差不多顯眼，造成分不清現在是哪個模式。
-     2026-12-06：原本 position:fixed 貼在畫面右上角，在有凹槕/動態島的 iPhone 上會被切到，
-     改成放進頁面最上方的內容流（跟測試橫幅同一層，兩者互斥顯示），只保留文字置右的視覺效果。 */
-  #fv2-prod-badge {
-    display: none;
-    text-align: right;
-    padding: calc(6px + env(safe-area-inset-top, 0px)) var(--sr-space-6) 2px;
-    background: var(--sr-bg-subtle);
-  }
-  #fv2-prod-badge span {
-    display: inline-block;
-    font-size: 10px; font-weight: 700; letter-spacing: .02em;
-    padding: 2px 8px; border-radius: var(--sr-radius-pill);
-    background: var(--sr-ink); color: #fff; opacity: .55;
   }
 
   body { background: var(--sr-bg-subtle); }
@@ -109,7 +98,7 @@
      整頁捲動，不是只捲 .body-scroll 內部），sticky 相對「最近的捲動祖先」定位，這裡那個祖
      先其實是整個文件／視窗，效果等同釘在畫面底部，但完全不用動 .phone 的 min-height／flex
      架構。background 用跟 .phone／.card 同一個 token，蓋住底下捲走的內容；不特別設
-     z-index／設很低的 10，只求明顯低於 dev-switch／正式徽章(100)、店端效期掃碼覆蓋層(200)、
+     z-index／設很低的 10，只求明顯低於 dev-switch(100)、店端效期掃碼覆蓋層(200)、
      toast(999)，不會蓋過任何彈出層；不同畫面的 .bottombar 彼此互斥（一次只有一個 .screen
      是 active），不會跟別的畫面的 .bottombar 或 sheet 同時出現搶疊層。 */
   .bottombar {
@@ -266,7 +255,6 @@
 <body>
 
 <div id="fv2-test-banner">⚠️ 測試模式：寫入會寫到 _TEST 分頁，不是正式資料</div>
-<div id="fv2-prod-badge"><span>正式</span></div>
 <div id="dev-switch"></div>
 
 <div class="phone">
@@ -834,15 +822,12 @@ function fv2SheetNameFor_(prodName, testName) { return IS_TEST_MODE ? testName :
 function fv2TestBlockedLog_(label, payload) {
   console.log(`[field-v2] 測試模式：未送出 ${label}（沒有_TEST分頁可用）：`, payload);
 }
-// 正式/測試兩種狀態都要讓使用者一眼看出來，但刻意不同等級的顯眼程度：測試模式維持原本佔滿版面
-// 寬度的大橫幅（容易誤觸寫入測試分頁還不自知，風險較高，要很顯眼示警）；正式模式只在角落放一個
-// 小標示（風險低，純粹是「現在是正式環境」的提醒，不需要搶走版面注意力）。
+// 2026-12-10：正式模式不再顯示任何標籤（原本角落灰色「正式」小標示移除，使用者反饋佔版面、
+// 容易跟上面的黑色開發切換列混在一起看起來像一整塊）。只有測試模式（容易誤觸寫入測試分頁還不
+// 自知，風險較高）才顯示這條佔滿版面寬度的醒目橫幅。
 if (IS_TEST_MODE) {
   const banner = document.getElementById('fv2-test-banner');
   if (banner) banner.style.display = 'block';
-} else {
-  const badge = document.getElementById('fv2-prod-badge');
-  if (badge) badge.style.display = 'block';
 }
 
 // 2026-12-02「今天不去」專用：比 fv2Toast_ 多一顆「還原」按鈕、顯示時間拉長（5秒，給使用者
