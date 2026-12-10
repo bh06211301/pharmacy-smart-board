@@ -706,8 +706,10 @@
         <div class="sr-drawer-meta">${escapeHtml(data.id)}${cityDistrict ? '　' + escapeHtml(cityDistrict) : ''}${data.greeting ? '　藥師：' + escapeHtml(data.greeting) : ''}</div>
         ${data.address ? `<div class="sr-drawer-address"><a href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(data.address)}" target="_blank" rel="noopener">📍 ${escapeHtml(data.address)}</a></div>` : ''}
         <div class="sr-drawer-actions">
+          ${typeof window.addAnchor === 'function' ? `
           <button class="sr-btn sr-btn-primary" data-action="add-today" data-kind="anchor">加入今天：一定要去</button>
           <button class="sr-btn sr-btn-secondary" data-action="add-today" data-kind="maybe">加入今天：順路</button>
+          ` : ''}
           <button class="sr-btn sr-btn-tertiary" disabled title="排在之後的階段才做">延後</button>
           <button class="sr-btn sr-btn-tertiary" ${data.phone ? '' : 'disabled'} data-action="call-phone" data-phone="${escapeHtml(data.phone || '')}">打電話</button>
         </div>
