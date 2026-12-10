@@ -10,6 +10,10 @@
 // ============================================================
 (function () {
   const DRAWER_WORKER = window.SR_WORKER_URL;
+  // 2026-12-10：store-drawer.js 掛在 customers.html/funnel.html 等頁面時，那幾個頁面本身沒有
+  // field-v2/planner.html 既有的 ?test=1 測試模式機制，但這裡新增的「加入今天」共用寫入路徑
+  // 一樣要能安全測試，所以獨立判斷一次，不依賴主頁面有沒有自己的 TEST_MODE 變數。
+  const TEST_MODE = new URLSearchParams(location.search).get('test') === '1';
 
   const RULE_TYPES = ['不拜訪日', '在店時段', '請款規則', '拜訪前先做', '其他提醒'];
   const RULE_ACTIONS = ['擋住', '提醒', '自動調整'];
@@ -68,12 +72,14 @@
   }
 
   // 簡短提示（「已新增」），2秒後自動消失，讓使用者確實知道寫入成功了，不用只靠清單有沒有變化去猜。
-  function toast(msg) {
+  // 2026-12-10：isError=true 時改紅底、留久一點（4秒）——給「加入今天」的衝突/失敗/規則擋住用，
+  // 取代原本的 alert()，不阻塞畫面操作，訊息內容不變、按鈕一樣會恢復成可再按的狀態。
+  function toast(msg, isError) {
     const el2 = document.createElement('div');
-    el2.className = 'sr-toast';
+    el2.className = isError ? 'sr-toast sr-toast-error' : 'sr-toast';
     el2.textContent = msg;
     document.body.appendChild(el2);
-    setTimeout(() => el2.remove(), 2000);
+    setTimeout(() => el2.remove(), isError ? 4000 : 2000);
   }
   function el(html) {
     const d = document.createElement('div');
@@ -188,7 +194,9 @@
         position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 9999;
         background: var(--sr-ink); color: var(--sr-on-dark); font-size: var(--sr-text-sm);
         padding: 10px 20px; border-radius: var(--sr-radius-md); font-family: var(--sr-font);
+        max-width: 90vw; text-align: center;
       }
+      .sr-toast-error { background: var(--sr-danger); color: var(--sr-on-dark); }
       /* 2026-11-13 項目8：AI 月摘要、時間軸 */
       .sr-ai-summary p { margin: 0 0 var(--sr-space-3); font-size: var(--sr-text-sm); line-height: 1.8; }
       .sr-ai-summary p:last-child { margin-bottom: 0; }
@@ -654,29 +662,179 @@
     }
   }
 
-  // ---------- 加入今天（跟主頁面的整合點，duck typing） ----------
-  async function addToday(btn, kind) {
-    if (kind === 'anchor') {
-      if (typeof window.addAnchor !== 'function') {
-        alert('這個頁面沒有「今天」清單，無法加入（store-drawer.js 是共用模組，只有掛在 planner.html 這類有 addAnchor() 的頁面才能用這個按鈕）');
+  // ---------- 加入今天：共用最小實作（2026-12-10） ----------
+  // 給沒有 window.addAnchor／window.toggleCol2 的頁面（customers.html／funnel.html／monthly.html／
+  // followups.html／records.html）用。planner.html 本身有 addAnchor/toggleCol2，行為完全不變，
+  // 走下面 addToday() 裡的既有分支，不會進到這段。
+  //
+  // 只走現有 POST /api/today-plan（整天覆蓋，跟 planner.html saveTodayPlanNow_／field-v2.html
+  // fv2SaveFullDayPlan_ 同一支端點），不開新端點、不加欄位。寫入前用台北時間的「今天」。
+  function srTodayIsoTaipei_() {
+    const taipei = new Date(Date.now() + 8 * 3600000);
+    return `${taipei.getUTCFullYear()}-${String(taipei.getUTCMonth() + 1).padStart(2, '0')}-${String(taipei.getUTCDate()).padStart(2, '0')}`;
+  }
+
+  // 店家規則衝突判斷：從 planner.html resolveRuleStatus_／evalRuleStatusClient_ 搬最小一份過來
+  // （不改 Worker/GAS，純前端邏輯）。rules 直接用開抽屜時 /api/store 已經回傳的 currentData.rules，
+  // 不用再多打一次 API。
+  const SR_WEEKDAY_NAMES_ = ['日', '一', '二', '三', '四', '五', '六'];
+  function srMatchesWeekday_(weekdaysStr, planDate) {
+    if (!weekdaysStr) return false;
+    return String(weekdaysStr).split(/[、,]/).map(s => s.trim()).includes(SR_WEEKDAY_NAMES_[planDate.getDay()]);
+  }
+  function srMatchesMonthDay_(monthDaysStr, planDate) {
+    if (!monthDaysStr) return false;
+    const m = String(monthDaysStr).match(/^(\d+)\s*-\s*(\d+)$/);
+    if (!m) return false;
+    const day = planDate.getDate();
+    return day >= parseInt(m[1], 10) && day <= parseInt(m[2], 10);
+  }
+  function srEvalRuleStatus_(rules, planDate) {
+    const matched = (rules || []).filter(r => {
+      if (!r.weekdays && !r.monthDays) return true;
+      return srMatchesWeekday_(r.weekdays, planDate) || srMatchesMonthDay_(r.monthDays, planDate);
+    });
+    if (!matched.length) return { status: '可以去', rules: [] };
+    if (matched.some(r => r.action === '擋住')) return { status: '擋住', rules: matched.map(r => r.note).filter(Boolean) };
+    if (matched.some(r => r.action === '自動調整')) return { status: '自動調整', rules: matched.map(r => r.note).filter(Boolean) };
+    return { status: '提醒', rules: matched.map(r => r.note).filter(Boolean) };
+  }
+
+  // clientUpdatedAt 衝突判斷基準：跟 planner.html loadTodayList_／field-v2.html fv2LatestUpdatedAt_
+  // 同一套做法——這天所有列（不分現役/移除）裡最新的「更新時間」。
+  function srLatestUpdatedAt_(rows) {
+    return rows.reduce((max, r) => (r.updatedAt && (!max || r.updatedAt > max)) ? r.updatedAt : max, null);
+  }
+  // 「移除」標記列：跟 planner.html todayListRemovedRowPayload_／field-v2.html
+  // fv2RemovedTodayRowPayload_ 同一套欄位，整天覆蓋時要原樣帶著送出，否則 GAS 會把「今天不去」
+  // 的標記一起刪掉、再也放不回來。
+  function srRemovedRowPayload_(m) {
+    return {
+      seq: '', storeId: m.storeId || '', name: m.name || '', address: '',
+      types: [], purposes: [], purposeNote: '', autoTask: '', amount: '',
+      stayMin: '', stayManual: false, arrival: '',
+      source: m.source || '錨點', confirmed: false, status: '移除', note: '',
+    };
+  }
+
+  const SR_ADD_TODAY_SOURCE_ = { anchor: '手動', maybe: '順路（分級頁加入）' };
+  const SR_ADD_TODAY_LABEL_ = { anchor: '已加入今天一定要去', maybe: '已加入今天順路' };
+
+  // withBusy 的 finally 永遠把按鈕復原成原狀，不適合這裡——成功時要把按鈕永久改成「已在今天」、
+  // 失敗/衝突時才要復原讓使用者重試。另外寫一個不自動復原成功狀態的版本，不去改 withBusy
+  // 本身（其他呼叫端都依賴它一律復原的行為）。
+  // 2026-12-10 審查改：失敗/衝突/規則擋住原本用 alert() 擋住畫面，改成不阻塞的紅色 toast——
+  // 訊息內容不變，只是不會卡住操作；按鈕一樣恢復成可再按的狀態。
+  async function srWithBusyKeepOnSuccess_(btn, busyLabel, fn) {
+    if (!btn || btn.disabled) return;
+    const originalLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = busyLabel;
+    try {
+      await fn();
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false;
+      btn.textContent = originalLabel;
+    }
+  }
+
+  function srMarkAlreadyInToday_(btn) {
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = '已在今天';
+  }
+
+  // 開抽屜時先查一次今天的行程，已經在清單裡的話兩顆按鈕都直接顯示「已在今天」並停用——
+  // 不是等使用者按下去才發現重複。查詢失敗就維持原按鈕文字，不擋使用者操作（之後按下去時
+  // addTodaySharedWrite_ 自己還會再查一次、一樣會擋住重複寫入，這裡只是提早提示，不是唯一防線）。
+  async function srCheckAlreadyInToday_() {
+    const anchorBtn = document.querySelector('[data-action="add-today"][data-kind="anchor"]');
+    const maybeBtn = document.querySelector('[data-action="add-today"][data-kind="maybe"]');
+    if (!anchorBtn && !maybeBtn) return;
+    try {
+      const planRes = await get('/api/plan?date=' + srTodayIsoTaipei_());
+      const already = (planRes.todayPlanRows || []).some(r => r.storeId === currentId);
+      if (already) {
+        srMarkAlreadyInToday_(anchorBtn);
+        srMarkAlreadyInToday_(maybeBtn);
+      }
+    } catch (e) {
+      console.warn('查詢今天行程失敗，略過「已在今天」預檢查', e);
+    }
+  }
+
+  // 共用寫入本體：GET /api/plan 一次拿到 todayPlanRows（現役列）跟 todayPlanRemovedIds（今天不去
+  // 標記），確認過 GET /api/today-plan 不會回傳移除列（worker.js handleGetTodayPlan 篩掉了
+  // status==='移除'），所以不能只打那支——改打 /api/plan（較重，但不用改 Worker/GAS）同時拿到
+  // 兩份，省掉另外多打一次 /api/today-plan。
+  async function addTodaySharedWrite_(btn, kind) {
+    await srWithBusyKeepOnSuccess_(btn, '加入中…', async () => {
+      // planDate 從台北「今天」的日期字串建構（跟 planner.html resolveRuleStatus_ 同一套做法），
+      // 不直接用 new Date()——瀏覽器本機時區不保證是台北時間，裝置時區設錯會算錯星期/日期。
+      const dateIso = srTodayIsoTaipei_();
+      const planDate = new Date(dateIso.replace(/-/g, '/'));
+      const ruleStatus = srEvalRuleStatus_(currentData?.rules, planDate);
+      if (ruleStatus.status === '擋住') {
+        throw new Error('這家店今天被規則擋住，不能加入今天：' + (ruleStatus.rules.join('、') || '（規則沒有填說明）'));
+      }
+
+      const planRes = await get('/api/plan?date=' + dateIso);
+      const activeRows = planRes.todayPlanRows || [];
+      if (activeRows.some(r => r.storeId === currentId)) {
+        srMarkAlreadyInToday_(btn);
+        srMarkAlreadyInToday_(document.querySelector(`[data-action="add-today"][data-kind="${kind === 'anchor' ? 'maybe' : 'anchor'}"]`));
+        toast('已在今天行程裡');
         return;
       }
+      const removedToday = planRes.todayPlanRemovedIds || [];
+      const clientUpdatedAt = srLatestUpdatedAt_([...activeRows, ...removedToday]);
+
+      const newRow = {
+        storeId: currentId, name: currentData.name, address: currentData.address || '',
+        types: [], purposes: ['例行拜訪'], purposeNote: '', autoTask: '', amount: '',
+        stayMin: 20, stayManual: false, arrival: '',
+        source: SR_ADD_TODAY_SOURCE_[kind] || '手動', confirmed: false, status: '待去', note: '',
+      };
+      const renumbered = [...activeRows, newRow].map((r, i) => ({ ...r, seq: i + 1 }));
+      const removedRows = removedToday.map(srRemovedRowPayload_);
+      const body = { date: dateIso, rows: [...renumbered, ...removedRows], clientUpdatedAt };
+      if (TEST_MODE) body.sheetName = '今日行程_TEST';
+
+      const resp = await post('/api/today-plan', body);
+      if (resp.conflict) throw new Error('今天行程剛被更新，請重新整理後再試一次');
+      if (!resp.success) throw new Error(resp.error || '存檔失敗（伺服器回應沒有 success）');
+
+      srMarkAlreadyInToday_(btn);
+      srMarkAlreadyInToday_(document.querySelector(`[data-action="add-today"][data-kind="${kind === 'anchor' ? 'maybe' : 'anchor'}"]`));
+      toast(SR_ADD_TODAY_LABEL_[kind] + (TEST_MODE ? '（測試分頁）' : ''));
+    });
+  }
+
+  // ---------- 加入今天（跟主頁面的整合點，duck typing） ----------
+  async function addToday(btn, kind) {
+    if (kind === 'anchor' && typeof window.addAnchor === 'function') {
       await withBusy(btn, '加入中…', async () => {
         await window.addAnchor({ id: currentId, name: currentData.name, source: '手動', item: '藥局檔案加入', deadline: null });
         toast('已加入今天一定要去');
       });
-    } else {
+      return;
+    }
+    if (kind === 'maybe' && typeof window.toggleCol2 === 'function') {
       // 跟主頁面整合的另一個坑：planner.html 的 planData 是用 let 宣告的全域變數，
       // 這種宣告不會變成 window.planData（跟 function 宣告會變成 window.xxx 不一樣），
       // 要用 typeof 檢查裸變數名稱是否存在，不能寫 window.planData（永遠是 undefined，會誤判）。
       const pd = (typeof planData !== 'undefined') ? planData : null;
-      if (typeof window.toggleCol2 !== 'function' || !pd?.recommended?.some(x => x.id === currentId)) {
+      if (!pd?.recommended?.some(x => x.id === currentId)) {
         alert('這家店目前不在順路推薦清單裡（可能是已排除的店，或這個頁面沒有推薦清單）');
         return;
       }
       window.toggleCol2(currentId); // 純前端勾選，不寫入任何資料，不需要 busy 狀態
       toast('已加入今天順路清單');
+      return;
     }
+    // 沒有 window.addAnchor／window.toggleCol2（customers.html 等頁面）：走共用最小實作。
+    await addTodaySharedWrite_(btn, kind);
   }
 
   async function refresh() {
@@ -706,10 +864,9 @@
         <div class="sr-drawer-meta">${escapeHtml(data.id)}${cityDistrict ? '　' + escapeHtml(cityDistrict) : ''}${data.greeting ? '　藥師：' + escapeHtml(data.greeting) : ''}</div>
         ${data.address ? `<div class="sr-drawer-address"><a href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(data.address)}" target="_blank" rel="noopener">📍 ${escapeHtml(data.address)}</a></div>` : ''}
         <div class="sr-drawer-actions">
-          ${typeof window.addAnchor === 'function' ? `
           <button class="sr-btn sr-btn-primary" data-action="add-today" data-kind="anchor">加入今天：一定要去</button>
           <button class="sr-btn sr-btn-secondary" data-action="add-today" data-kind="maybe">加入今天：順路</button>
-          ` : ''}
+          ${TEST_MODE ? '<span style="align-self:center;font-size:var(--sr-text-xs);color:var(--sr-danger);font-weight:var(--sr-weight-bold)">測試模式：加入今天會寫到「今日行程_TEST」</span>' : ''}
           <button class="sr-btn sr-btn-tertiary" disabled title="排在之後的階段才做">延後</button>
           <button class="sr-btn sr-btn-tertiary" ${data.phone ? '' : 'disabled'} data-action="call-phone" data-phone="${escapeHtml(data.phone || '')}">打電話</button>
         </div>
@@ -743,6 +900,9 @@
     loadAiSummary(data.id);
     loadTimeline(data.id);
     loadOrders(data.id);
+    // 共用「加入今天」預檢查：只有沒有 window.addAnchor 的頁面才需要（planner.html 自己的
+    // anchors/todayList 狀態已經知道今天有哪些店，不用另外查一次）。
+    if (typeof window.addAnchor !== 'function') srCheckAlreadyInToday_();
   }
 
   window.StoreDrawer = {
