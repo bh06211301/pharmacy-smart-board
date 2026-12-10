@@ -72,12 +72,14 @@
   }
 
   // 簡短提示（「已新增」），2秒後自動消失，讓使用者確實知道寫入成功了，不用只靠清單有沒有變化去猜。
-  function toast(msg) {
+  // 2026-12-10：isError=true 時改紅底、留久一點（4秒）——給「加入今天」的衝突/失敗/規則擋住用，
+  // 取代原本的 alert()，不阻塞畫面操作，訊息內容不變、按鈕一樣會恢復成可再按的狀態。
+  function toast(msg, isError) {
     const el2 = document.createElement('div');
-    el2.className = 'sr-toast';
+    el2.className = isError ? 'sr-toast sr-toast-error' : 'sr-toast';
     el2.textContent = msg;
     document.body.appendChild(el2);
-    setTimeout(() => el2.remove(), 2000);
+    setTimeout(() => el2.remove(), isError ? 4000 : 2000);
   }
   function el(html) {
     const d = document.createElement('div');
@@ -192,7 +194,9 @@
         position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 9999;
         background: var(--sr-ink); color: var(--sr-on-dark); font-size: var(--sr-text-sm);
         padding: 10px 20px; border-radius: var(--sr-radius-md); font-family: var(--sr-font);
+        max-width: 90vw; text-align: center;
       }
+      .sr-toast-error { background: var(--sr-danger); color: var(--sr-on-dark); }
       /* 2026-11-13 項目8：AI 月摘要、時間軸 */
       .sr-ai-summary p { margin: 0 0 var(--sr-space-3); font-size: var(--sr-text-sm); line-height: 1.8; }
       .sr-ai-summary p:last-child { margin-bottom: 0; }
@@ -719,6 +723,8 @@
   // withBusy 的 finally 永遠把按鈕復原成原狀，不適合這裡——成功時要把按鈕永久改成「已在今天」、
   // 失敗/衝突時才要復原讓使用者重試。另外寫一個不自動復原成功狀態的版本，不去改 withBusy
   // 本身（其他呼叫端都依賴它一律復原的行為）。
+  // 2026-12-10 審查改：失敗/衝突/規則擋住原本用 alert() 擋住畫面，改成不阻塞的紅色 toast——
+  // 訊息內容不變，只是不會卡住操作；按鈕一樣恢復成可再按的狀態。
   async function srWithBusyKeepOnSuccess_(btn, busyLabel, fn) {
     if (!btn || btn.disabled) return;
     const originalLabel = btn.textContent;
@@ -727,7 +733,7 @@
     try {
       await fn();
     } catch (e) {
-      alert(e.message);
+      toast(e.message, true);
       btn.disabled = false;
       btn.textContent = originalLabel;
     }

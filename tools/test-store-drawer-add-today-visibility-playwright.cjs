@@ -1,18 +1,20 @@
-// 2026-12-10：store-drawer.js「加入今天」按鈕顯示邏輯回歸測試（分支
-// fix/store-drawer-hide-add-today）。背景：customers.html／funnel.html／monthly.html／
+// 2026-12-10：store-drawer.js「加入今天」按鈕顯示邏輯回歸測試。
+// 背景（分支 fix/store-drawer-hide-add-today）：customers.html／funnel.html／monthly.html／
 // followups.html／records.html 都載入 store-drawer.js，但只有 planner.html 定義了
-// window.addAnchor（另一個按鈕用到的 window.toggleCol2 也只在 planner.html），之前沒有
-// addAnchor 的頁面按「加入今天：一定要去／順路」只會跳開發者說明 alert。使用者選項A：
+// window.addAnchor（另一個按鈕用到的 window.toggleCol2 也只在 planner.html），當時先做成
 // 沒有 addAnchor 的頁面直接不渲染這兩顆按鈕，不跳 alert。
 //
-// 驗證點（對應 renderDrawer 裡 `${typeof window.addAnchor === 'function' ? ... : ''}`）：
-//   1. 沒有 window.addAnchor 的頁面：抽屜裡沒有「加入今天：一定要去／順路」按鈕，但「延後」
-//      「打電話」仍然存在（其他按鈕不受影響，版面不留空洞）。
-//   2. 有 window.addAnchor 的頁面（模擬 planner.html）：兩顆按鈕仍存在，點「一定要去」真的
-//      呼叫得到 window.addAnchor。
-//   3. DOM 載入後才（晚於 store-drawer.js 執行）定義 window.addAnchor 的情境：第一次開抽屜
-//      時沒有按鈕（因為檢查是在渲染當下做的，不是 store-drawer.js 載入時一次性檢查），定義完
-//      addAnchor 後，重新開一次抽屜，按鈕就出現了——避免因為載入順序誤判成不支援。
+// 2026-12-10 後續（分支 feature/store-drawer-add-today）：沒有 addAnchor 的頁面補了共用的
+// 「加入今天」寫入實作（真的會寫入「今日行程」表），所以這兩顆按鈕改成「永遠顯示」，不再
+// 用 typeof window.addAnchor 判斷要不要渲染——只有「按下去要走哪條路徑」還是 duck typing
+// 判斷。這份測試改成驗證「永遠顯示」；按下去走哪條路徑、共用寫入的欄位/衝突/失敗行為，
+// 見 tools/test-store-drawer-add-today-playwright.cjs。
+//
+// 驗證點：
+//   1. 沒有 window.addAnchor 的頁面：「加入今天：一定要去／順路」按鈕一樣存在（跟「延後」
+//      「打電話」共 4 顆），不再是「不渲染」。
+//   2. 有 window.addAnchor 的頁面（模擬 planner.html）：按鈕存在，點「一定要去」真的呼叫得到
+//      window.addAnchor（走 planner 既有路徑，不是共用寫入）。
 //
 // 用 .cjs 是因為本機沒有本地安裝 playwright，只有 npx 快取裡那份，要帶 NODE_PATH 指到那個
 // 快取目錄：NODE_PATH="<npx 快取的 node_modules>" node tools/test-store-drawer-add-today-visibility-playwright.cjs
@@ -44,7 +46,6 @@ const FIXTURES = {
     window.__addAnchorCalls = [];
     async function addAnchor(a) { window.__addAnchorCalls.push(a); }
   </script>`),
-  '/__fixture_late_anchor.html': fixtureHtml(''), // 跟 no_anchor 一樣，稍後測試裡動態補定義
 };
 
 const MIME_ = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8' };
@@ -104,26 +105,23 @@ async function openDrawerAndGetButtons(page) {
   });
 }
 
-async function closeDrawer(page) {
-  await page.evaluate(() => window.StoreDrawer.close());
-}
-
 async function main() {
   const server = await startServer();
   const browser = await chromium.launch();
   try {
-    // ---- 1. 沒有 window.addAnchor 的頁面：不渲染「加入今天」按鈕，其他按鈕不受影響 ----
+    // ---- 1. 沒有 window.addAnchor 的頁面：按鈕一樣存在（2026-12-10 改成永遠顯示，按下去才
+    //    duck typing 判斷走共用寫入還是 planner 既有路徑，見 feature/store-drawer-add-today）----
     {
       const context = await browser.newContext();
       const page = await context.newPage();
       await mockApis(page);
       await page.goto(`http://localhost:${PORT}/__fixture_no_anchor.html`);
       const buttons = await openDrawerAndGetButtons(page);
-      assertTrue('無 addAnchor：「一定要去」按鈕不存在', buttons.anchorBtn === false);
-      assertTrue('無 addAnchor：「順路」按鈕不存在', buttons.maybeBtn === false);
+      assertTrue('無 addAnchor：「一定要去」按鈕仍存在', buttons.anchorBtn === true);
+      assertTrue('無 addAnchor：「順路」按鈕仍存在', buttons.maybeBtn === true);
       assertTrue('無 addAnchor：「延後」按鈕仍存在', buttons.delayBtn === true);
       assertTrue('無 addAnchor：「打電話」按鈕仍存在', buttons.callBtn === true);
-      assertTrue('無 addAnchor：版面沒留空洞，.sr-drawer-actions 剛好剩 2 顆按鈕', buttons.totalButtons === 2);
+      assertTrue('無 addAnchor：共 4 顆按鈕', buttons.totalButtons === 4);
       await context.close();
     }
 
@@ -142,27 +140,6 @@ async function main() {
       await page.waitForFunction(() => window.__addAnchorCalls.length > 0);
       const calls = await page.evaluate(() => window.__addAnchorCalls);
       assertTrue('點擊「一定要去」：真的呼叫了 window.addAnchor，帶正確的店代號', calls.length === 1 && calls[0].id === STORE_DATA.id);
-      await context.close();
-    }
-
-    // ---- 3. 先開抽屜時沒有 addAnchor（不渲染按鈕），之後才定義 addAnchor，下一次開抽屜按鈕才出現
-    //    ——確認檢查是在「每次渲染時」做，不是 store-drawer.js 載入時一次性判斷 ----
-    {
-      const context = await browser.newContext();
-      const page = await context.newPage();
-      await mockApis(page);
-      await page.goto(`http://localhost:${PORT}/__fixture_late_anchor.html`);
-
-      const firstOpen = await openDrawerAndGetButtons(page);
-      assertTrue('定義 addAnchor 之前第一次開抽屜：沒有「加入今天」按鈕', firstOpen.anchorBtn === false && firstOpen.maybeBtn === false);
-
-      await closeDrawer(page);
-      await page.evaluate(() => {
-        window.__addAnchorCalls = [];
-        window.addAnchor = async (a) => { window.__addAnchorCalls.push(a); };
-      });
-      const secondOpen = await openDrawerAndGetButtons(page);
-      assertTrue('之後才定義 addAnchor，重新開抽屜：按鈕出現了', secondOpen.anchorBtn === true && secondOpen.maybeBtn === true);
       await context.close();
     }
 
