@@ -304,3 +304,28 @@ export function sortShelfExpiryRowsWithPending(rows, pendingByProduct) {
   tiers[2].sort((a, b) => (a.currentExpiry || '').localeCompare(b.currentExpiry || ''));
   return [...tiers[0], ...tiers[1], ...tiers[2]];
 }
+
+// ============================================================
+// 「該換貨」標記（分支：feature/shelf-expiry-replace-flag，2026-12-11）：使用者在店端親眼
+// 看到的效期不一定是最新一批，記錄這個「實看到的值」之外，還要能額外標記「這批該換貨」。
+// 「店端效期」分頁沒有獨立欄位存這個布林值，調查確認改 schema/Worker/GAS 不是這次需要的，
+// 沿用既有「備註」欄位，用固定前綴承載，不新增欄位、不動後端。編碼/解碼需成對維護；在
+// Google Sheet 原始畫面上看備註欄仍是一行人類可讀文字（例如「[該換貨] 瓶身有點變形」），
+// 不是序列化後的亂碼，使用者直接開試算表也看得懂。
+// ============================================================
+const SHELF_EXPIRY_REPLACE_TAG_ = '[該換貨]';
+
+// 使用者填的備註＋該換貨勾選 → 存進 Sheets「備註」欄的單一字串。
+export function encodeShelfExpiryNote({ note = '', replaceFlag = false } = {}) {
+  const trimmed = String(note || '').trim();
+  if (!replaceFlag) return trimmed;
+  return trimmed ? `${SHELF_EXPIRY_REPLACE_TAG_} ${trimmed}` : SHELF_EXPIRY_REPLACE_TAG_;
+}
+
+// Sheets 讀回來的「備註」原始字串 → 還原成 {note, replaceFlag}，給下游顯示/判斷用。
+// 不是用這個前綴開頭的字串，一律視為沒有該換貨標記，備註原樣傳回。
+export function decodeShelfExpiryNote(rawNote) {
+  const s = String(rawNote || '');
+  if (!s.startsWith(SHELF_EXPIRY_REPLACE_TAG_)) return { note: s, replaceFlag: false };
+  return { note: s.slice(SHELF_EXPIRY_REPLACE_TAG_.length).trimStart(), replaceFlag: true };
+}

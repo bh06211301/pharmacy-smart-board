@@ -8,6 +8,8 @@ import {
   estimateShelfExpiry,
   needsExpiryCheck,
   pickCurrentRecord,
+  encodeShelfExpiryNote,
+  decodeShelfExpiryNote,
 } from '../shelf-expiry-logic.js';
 
 let total = 0, passed = 0;
@@ -221,6 +223,32 @@ assertEqual('同為推估時取記錄日期最新者',
 
 assertEqual('空陣列回 null', pickCurrentRecord([]), null);
 assertEqual('null 輸入回 null', pickCurrentRecord(null), null);
+
+// ---- encodeShelfExpiryNote／decodeShelfExpiryNote（分支：feature/shelf-expiry-replace-flag）
+// ----
+assertEqual('不勾該換貨、無備註 → 空字串', encodeShelfExpiryNote({ note: '', replaceFlag: false }), '');
+assertEqual('不勾該換貨、有備註 → 備註原樣（trim）', encodeShelfExpiryNote({ note: '  瓶身髒髒的  ', replaceFlag: false }), '瓶身髒髒的');
+assertEqual('勾該換貨、無備註 → 只有標記', encodeShelfExpiryNote({ note: '', replaceFlag: true }), '[該換貨]');
+assertEqual('勾該換貨、有備註 → 標記+空格+備註', encodeShelfExpiryNote({ note: '瓶身有點變形', replaceFlag: true }), '[該換貨] 瓶身有點變形');
+assertEqual('備註前後空白會先 trim 再接標記', encodeShelfExpiryNote({ note: '  有破損  ', replaceFlag: true }), '[該換貨] 有破損');
+assertEqual('兩個參數都省略 → 空字串（預設值）', encodeShelfExpiryNote(), '');
+assertEqual('只給 replaceFlag:true（省略 note）→ 只有標記', encodeShelfExpiryNote({ replaceFlag: true }), '[該換貨]');
+
+assertEqual('解碼：沒有標記的備註原樣回傳，replaceFlag=false', decodeShelfExpiryNote('瓶身髒髒的'), { note: '瓶身髒髒的', replaceFlag: false });
+assertEqual('解碼：只有標記，沒有備註', decodeShelfExpiryNote('[該換貨]'), { note: '', replaceFlag: true });
+assertEqual('解碼：標記+備註，還原出原始備註文字', decodeShelfExpiryNote('[該換貨] 瓶身有點變形'), { note: '瓶身有點變形', replaceFlag: true });
+assertEqual('解碼：空字串', decodeShelfExpiryNote(''), { note: '', replaceFlag: false });
+assertEqual('解碼：null 不拋錯', decodeShelfExpiryNote(null), { note: '', replaceFlag: false });
+assertEqual('解碼：undefined 不拋錯', decodeShelfExpiryNote(undefined), { note: '', replaceFlag: false });
+
+// 編碼→解碼來回一致（round-trip），對應整批送出會實際寫進 Sheets 備註欄再讀回來的情境
+['', '一般備註', '  前後有空白  '].forEach(note => {
+  [true, false].forEach(replaceFlag => {
+    const encoded = encodeShelfExpiryNote({ note, replaceFlag });
+    const decoded = decodeShelfExpiryNote(encoded);
+    assertEqual(`round-trip note=${JSON.stringify(note)} replaceFlag=${replaceFlag}`, decoded, { note: note.trim(), replaceFlag });
+  });
+});
 
 console.log(`${passed}/${total} passed`);
 if (passed !== total) process.exit(1);

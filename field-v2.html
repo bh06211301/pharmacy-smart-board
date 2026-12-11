@@ -517,6 +517,10 @@
              更新）；但「4個月內該檢查」提醒邏輯兩者視為同等重要，哪個記錄日期較新就用哪個。 -->
         <div class="stop-sub">貨架上親眼看到效期選「實看」；用其他方式（電話問、估算、補登）才選「手動指定」——兩者都能消掉「該檢查」提醒，但顯示時手動指定會蓋過實看。</div>
         <label class="choice"><input type="checkbox" id="shelf-expiry-manual-outofstock"><div>這是庫外存貨（不在店內產品庫）</div></label>
+        <!-- 2026-12-11（分支：feature/shelf-expiry-replace-flag）：看到的效期不一定是最新一批，
+             這裡單獨記錄「看到的那個值」，再用這顆切換自己判斷要不要換貨，跟上面的庫外旗標是
+             兩件獨立的事，不互相影響。 -->
+        <label class="choice"><input type="checkbox" id="shelf-expiry-manual-replace"><div>該換貨（這批不理想，建議跟店家換一批）</div></label>
         <details class="fixed-info">
           <summary class="stop-sub">更多</summary>
           <input type="text" id="shelf-expiry-manual-note" placeholder="備註（選填）" style="margin-top:var(--sr-space-3)">
@@ -2226,6 +2230,22 @@ function fv2ShelfExpiryPayload_({ recordId, storeId, productId, expiryYearMonth,
   };
 }
 
+// ---- 複製自 shelf-expiry-logic.js 的「該換貨」編碼／解碼（field-v2.html 沒有 module
+// export，比照本檔其他函式的既有慣例複製貼上；改規則時兩邊要同步更新，
+// tools/test-shelf-expiry-logic.mjs 直接 import 原始模組驗證）。「店端效期」分頁沒有獨立欄位
+// 存這個布林值，沿用既有「備註」欄位固定前綴承載，不新增欄位、不動 Worker/GAS。----
+const FV2_SHELF_EXPIRY_REPLACE_TAG_ = '[該換貨]';
+function fv2EncodeShelfExpiryNote_({ note = '', replaceFlag = false } = {}) {
+  const trimmed = String(note || '').trim();
+  if (!replaceFlag) return trimmed;
+  return trimmed ? `${FV2_SHELF_EXPIRY_REPLACE_TAG_} ${trimmed}` : FV2_SHELF_EXPIRY_REPLACE_TAG_;
+}
+function fv2DecodeShelfExpiryNote_(rawNote) {
+  const s = String(rawNote || '');
+  if (!s.startsWith(FV2_SHELF_EXPIRY_REPLACE_TAG_)) return { note: s, replaceFlag: false };
+  return { note: s.slice(FV2_SHELF_EXPIRY_REPLACE_TAG_.length).trimStart(), replaceFlag: true };
+}
+
 // ---- 快到期：效期距今 N 個月內（已過期一併視為快到期，更急迫）----
 const FV2_NEAR_EXPIRY_MONTHS_ = 6;
 function fv2MonthsUntilExpiry_(yearMonth, todayIso) {
@@ -2580,11 +2600,12 @@ document.getElementById('shelf-expiry-undo-btn').addEventListener('click', () =>
 
 // ---- 選年/月（或任何快選按鈕）：只做本機確認，取代原本「選一個就送一個」的
 // fv2ShelfExpiryQueueRecord_。----
-function fv2ShelfExpiryConfirmPending_(productId, label, yearMonth, expiryKey, note, sourceOverride) {
+function fv2ShelfExpiryConfirmPending_(productId, label, yearMonth, expiryKey, note, sourceOverride, replaceFlag) {
   const entry = {
     productId, label, yearMonth, expiryKey: expiryKey || '', note: note || '',
     source: sourceOverride || fv2ShelfExpirySource_,
     outOfStock: document.getElementById('shelf-expiry-manual-outofstock')?.checked || false,
+    replaceFlag: !!replaceFlag,
     recordId: genRequestId_(), status: 'pending',
   };
   fv2ShelfExpiryPending_ = fv2UpsertPendingConfirm_(fv2ShelfExpiryPending_, entry);
@@ -2614,7 +2635,8 @@ async function fv2ShelfExpirySubmitOne_(entry) {
   const payload = fv2ShelfExpiryPayload_({
     recordId: entry.recordId, storeId: FV2.currentStoreId, productId: entry.productId,
     expiryYearMonth: entry.yearMonth, source: entry.source, outOfStock: entry.outOfStock,
-    note: entry.note, recordDate: todayStr_(), sheetName: fv2ShelfExpirySheetName_(), expiryKey: entry.expiryKey,
+    note: fv2EncodeShelfExpiryNote_({ note: entry.note, replaceFlag: entry.replaceFlag }),
+    recordDate: todayStr_(), sheetName: fv2ShelfExpirySheetName_(), expiryKey: entry.expiryKey,
   });
   const result = await fv2ShelfExpirySubmitPayload_(payload);
   if (result.ok) {
@@ -2727,7 +2749,8 @@ function fv2AttachPendingToRows_(rows, pendingByProduct) {
 // 其餘收進「其他」（展開手動輸入面板）。----
 function fv2PendingDisplayText_(entry) {
   const norm = fv2NormalizeExpiryInput_(entry.yearMonth);
-  return norm.ok ? norm.displayText : entry.yearMonth;
+  const text = norm.ok ? norm.displayText : entry.yearMonth;
+  return entry.replaceFlag ? `${text}・該換貨` : text;
 }
 function fv2ShelfRowExpiryButtonsHtml_(row, label) {
   const pending = row.pendingEntry;
@@ -2934,6 +2957,7 @@ function fv2OpenManualPanel_(productId, label) {
   document.getElementById('shelf-expiry-manual-confirm-btn').disabled = true;
   document.getElementById('shelf-expiry-manual-note').value = '';
   document.getElementById('shelf-expiry-manual-outofstock').checked = fv2ShelfExpirySource_ === '手動指定';
+  document.getElementById('shelf-expiry-manual-replace').checked = false;
   document.querySelectorAll('#shelf-expiry-manual-source-chips .chip').forEach(c => c.classList.toggle('selected', c.dataset.value === fv2ShelfExpirySource_));
   document.getElementById('shelf-expiry-manual-panel').hidden = false;
   document.getElementById('shelf-expiry-manual-panel').scrollIntoView({ block: 'center' });
@@ -2971,7 +2995,8 @@ document.getElementById('shelf-expiry-manual-confirm-btn').addEventListener('cli
   if (!yearMonth || !fv2ManualPanelProductId_) return;
   const label = document.getElementById('shelf-expiry-manual-product-label').textContent;
   const note = document.getElementById('shelf-expiry-manual-note').value.trim();
-  fv2ShelfExpiryConfirmPending_(fv2ManualPanelProductId_, label, yearMonth, '', note);
+  const replaceFlag = document.getElementById('shelf-expiry-manual-replace').checked;
+  fv2ShelfExpiryConfirmPending_(fv2ManualPanelProductId_, label, yearMonth, '', note, undefined, replaceFlag);
   fv2CloseManualPanel_();
 });
 
