@@ -181,7 +181,7 @@ export async function runFunnelCreateCustomer_({
   }
   await invalidateHistoryCache();
 
-  const stepResult = await writeScreeningStage({ storeId, fromStage, toStage: '轉正式', historyEventId: historyRes.eventId });
+  const stepResult = await writeScreeningStage({ storeId, fromStage, toStage: '轉正式', historyEventId: historyRes.eventId, customerId });
   if (!stepResult.body.success) {
     return {
       status: stepResult.status,

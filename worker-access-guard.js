@@ -21,7 +21,9 @@ export const ACCESS_KEY_HEADER_ = 'X-Access-Key';
 export const ACCESS_GUARD_RESPONSE_HEADER_ = 'X-Access-Guard';
 
 export const ACCESS_GUARD_PUBLIC_PATHS_ = ['/health'];
-export const ACCESS_GUARD_PUBLIC_PREFIXES_ = ['/product-photo/'];
+// /api/q/ 加於 2026-12-12（報價系統分批3，見 ../quote-system/TASKS-batch3.md 對話A）：藥師
+// 在手機上開報價連結不會帶 X-Access-Key，只靠 token 本身（撤回或不存在回404），必須放行。
+export const ACCESS_GUARD_PUBLIC_PREFIXES_ = ['/product-photo/', '/api/q/'];
 
 export const DEFAULT_ALLOWED_ORIGIN_ = 'https://bh06211301.github.io';
 

@@ -41,6 +41,12 @@ import {
 import { runFunnelCreateCustomer_ } from './funnel-create-customer-logic.js';
 import { runFieldCreateCustomer_ } from './field-create-customer-logic.js';
 import { buildDepartureBrief_, DEMO_BRIEF_INPUT_, extractNextReminder_ } from './departure-brief-logic.js';
+// 報價系統分批3（2026-12-12，見 ../quote-system/CLAUDE.md、SPEC.md、TASKS-batch3.md 對話A）：
+// 產品資料跟 AppSheet 產品ID 對照表都是建置腳本（build-quote-data.mjs）產出的靜態 JS，不是
+// runtime 讀檔——Worker 執行環境沒有檔案系統。改了 quote-system/data/products/*.json 或
+// AppSheet 產品清單之後，要重跑 `node build-quote-data.mjs` 再部署，這兩個檔案才會更新。
+import { QUOTE_PRODUCTS } from './quote-products-data.js';
+import { QUOTE_APPSHEET_MAP } from './quote-appsheet-map-data.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_MODEL_PRO = 'gemini-3.5-flash-lite';
@@ -521,6 +527,36 @@ async function routeRequest_(request, env, ctx, path) {
       // ★ 2026-11-20：field-v2「標籤（可複選）」AI 建議（只讀，不寫任何正式資料，見 handleTagSuggest）
       if (path === '/api/tag-suggest') {
         return await handleTagSuggest(request, env, ctx);
+      }
+
+      // ============================================================
+      // 報價系統分批3（對話A）：quote-system/TASKS-batch3.md「介面約定」表，8 條端點。
+      // /api/quote/* 是工具類端點，沿用既有 access key 驗證；/api/q/* 是公開端點，只靠
+      // token（已加進 worker-access-guard.js 的 ACCESS_GUARD_PUBLIC_PREFIXES_，見該檔案）。
+      // ============================================================
+      if (path === '/api/quote/products' && request.method === 'GET') {
+        return await handleQuoteProducts(env, ctx);
+      }
+      if (path === '/api/quote/stores' && request.method === 'GET') {
+        return await handleQuoteStores(request, env, ctx);
+      }
+      if (path === '/api/quote/last' && request.method === 'GET') {
+        return await handleQuoteLast(request, env, ctx);
+      }
+      if (path === '/api/quote' && request.method === 'POST') {
+        return await handleQuoteCreate(request, env, ctx);
+      }
+      if (path === '/api/quote/revoke' && request.method === 'POST') {
+        return await handleQuoteRevoke(request, env, ctx);
+      }
+      if (path === '/api/quote/by-store' && request.method === 'GET') {
+        return await handleQuoteByStore(request, env, ctx);
+      }
+      if (path === '/api/quote/recent' && request.method === 'GET') {
+        return await handleQuoteRecent(request, env, ctx);
+      }
+      if (path.startsWith('/api/q/') && request.method === 'GET') {
+        return await handleQuotePublic(request, env, ctx, path);
       }
 
       return json({ error: '找不到這個 endpoint' }, 404);
@@ -5808,7 +5844,7 @@ async function handleFunnelResult(request, env, ctx) {
   // 第二步：寫篩選分頁階段——抽成 writeScreeningStageStep_()，跟 /api/funnel/create-customer
   // （建立正式客戶並轉正式，2026-12-02）共用這一步，那邊的階段歷程也是走同樣的格式寫入，差別
   // 只在呼叫端怎麼走到這一步，寫入/核對/回滾邏輯完全一樣，不要分開維護兩份。
-  const stepResult = await writeScreeningStageStep_({ storeId, fromStage, toStage, stageAction, dropReason, historyEventId: historyRes.eventId, env });
+  const stepResult = await writeScreeningStageStep_({ storeId, fromStage, toStage, stageAction, dropReason, historyEventId: historyRes.eventId, customerId: action === 'confirmed' ? customerId : undefined, env });
   return json(stepResult.body, stepResult.status);
 }
 
@@ -5836,22 +5872,32 @@ async function checkConfirmedCustomerId_(storeId, customerId, env, ctx) {
 
 // 第二步：寫篩選分頁階段，失敗時核對真正狀態再決定要不要回滾（見 verifyScreeningStage_ 註解）。
 // 抽成共用函式，見上面呼叫處的說明。
-async function writeScreeningStageStep_({ storeId, fromStage, toStage, stageAction, dropReason, historyEventId, env }) {
+// customerId（2026-12-12 報價系統分批3）：只有 toStage==='轉正式' 時才有值，轉正式成功後
+// 順便把「客戶報價」表裡這個篩選 id 的所有列回填 Customer_ID（SPEC.md §5）。這一步失敗不影響
+// 轉正式本身的成敗（報價表只是輔助追蹤，不是轉正式流程的事實來源），只在回應裡加一個 warning。
+async function writeScreeningStageStep_({ storeId, fromStage, toStage, stageAction, dropReason, historyEventId, customerId, env }) {
   const screeningWrite = await callScreeningStageAction_(storeId, stageAction, dropReason, env);
   if (screeningWrite.ok) {
-    return { status: 200, body: { success: true, stageUpdated: true, historyWritten: true, stage: screeningWrite.stage } };
+    const body = { success: true, stageUpdated: true, historyWritten: true, stage: screeningWrite.stage };
+    if (toStage === '轉正式' && customerId) {
+      const backfill = await backfillQuoteCustomerId_(storeId, customerId, env).catch(e => ({ success: false, error: String(e && e.message || e) }));
+      if (!backfill.success) body.quoteBackfillWarning = '報價表 Customer_ID 回填失敗（不影響轉正式）：' + (backfill.error || '未知錯誤');
+    }
+    return { status: 200, body };
   }
 
   // 第二步「看起來」失敗——核對真正的狀態再決定要不要回滾（見 verifyScreeningStage_ 註解）
   const verify = await verifyScreeningStage_(storeId, env);
   if (verify.verified && verify.stage === toStage) {
-    return {
-      status: 200,
-      body: {
-        success: true, stageUpdated: true, historyWritten: true, stage: verify.stage,
-        warning: '篩選分頁的寫入回應異常，但核對後確認階段已經正確更新，階段歷程保留。',
-      },
+    const body = {
+      success: true, stageUpdated: true, historyWritten: true, stage: verify.stage,
+      warning: '篩選分頁的寫入回應異常，但核對後確認階段已經正確更新，階段歷程保留。',
     };
+    if (toStage === '轉正式' && customerId) {
+      const backfill = await backfillQuoteCustomerId_(storeId, customerId, env).catch(e => ({ success: false, error: String(e && e.message || e) }));
+      if (!backfill.success) body.quoteBackfillWarning = '報價表 Customer_ID 回填失敗（不影響轉正式）：' + (backfill.error || '未知錯誤');
+    }
+    return { status: 200, body };
   }
   if (verify.verified && verify.stage === fromStage) {
     await rollbackStageHistory_(historyEventId, env);
@@ -5938,8 +5984,8 @@ async function handleFunnelCreateCustomer(request, env, ctx) {
       }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));
     },
     invalidateHistoryCache: () => invalidateGvizCache_(env, env.SHEET_PLANNER, '階段歷程'),
-    writeScreeningStage: ({ storeId: sid, fromStage, toStage, historyEventId }) =>
-      writeScreeningStageStep_({ storeId: sid, fromStage, toStage, stageAction: 'confirm', dropReason: null, historyEventId, env }),
+    writeScreeningStage: ({ storeId: sid, fromStage, toStage, historyEventId, customerId }) =>
+      writeScreeningStageStep_({ storeId: sid, fromStage, toStage, stageAction: 'confirm', dropReason: null, historyEventId, customerId, env }),
     sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
   });
 
@@ -6525,6 +6571,396 @@ async function handleTagSuggest(request, env, ctx) {
     .map(s => ({ tag: s.tag, reason: String(s.reason || '').slice(0, 60) }));
 
   return json({ ok: true, suggestions, model: TAG_SUGGEST_MODEL_, latencyMs });
+}
+
+// ============================================================
+// 報價系統分批3（對話A）：quote-system/TASKS-batch3.md「介面約定」表
+// 產品資料來自 build-quote-data.mjs 打包的 QUOTE_PRODUCTS／QUOTE_APPSHEET_MAP（見檔頭 import
+// 說明），客戶報價本身讀寫走 env.SHEET_ORDER 的「客戶報價」分頁（gviz 讀、GAS 寫），
+// 開啟紀錄讀寫走 env.SHEET_VISIT（gas-backend 所在試算表）的「報價開啟紀錄」分頁。
+// ============================================================
+
+const QUOTE_SHEET_NAME_ = '客戶報價';
+const QUOTE_LOG_SHEET_NAME_ = '報價開啟紀錄';
+const QUOTE_PUBLIC_BASE_URL_ = 'https://bh06211301.github.io/quote-system/q.html';
+
+// 2026-12-12 實測踩到的坑：gviz 對「sheet= 指定的分頁名稱不存在」會靜默 fallback 回該試算表
+// 的第一個分頁，不會報錯，colMap 也看起來正常（只是變成完全不相關分頁的欄名）。如果那個分頁
+// 剛好沒有任何一個我們要的欄位名稱，所有 .get() 都回傳 ''，比對空字串時會「誤把不相關分頁的
+// 每一列當成一筆資料」（實測對到「報價開啟紀錄」還沒建出來、fallback 回「拜訪紀錄表」，263列
+// 全被當成 報價單號='' 的開啟紀錄）。修法：讀出來的 colMap 至少要命中一個期待欄名，對不到就
+// 視為「這個分頁還沒建出來／結構不對」，回空陣列，不要讓呼叫端拿到假資料。
+async function fetchGvizRowsExpecting_(sheetId, sheetName, expectedLabel, env, ctx) {
+  const { rows, colMap } = await fetchGvizSheet(sheetId, sheetName, env, ctx);
+  if (colMap[expectedLabel] === undefined) return [];
+  return rows.map(row => ({ get: (label) => row.c[colMap[label]]?.v ?? '' }));
+}
+
+async function fetchQuoteRows_(env, ctx) {
+  const rows = await fetchGvizRowsExpecting_(env.SHEET_ORDER, QUOTE_SHEET_NAME_, '連結token', env, ctx);
+  return rows.map(r => ({
+    報價ID: r.get('報價ID'), 報價單號: r.get('報價單號'), 建立時間: r.get('建立時間'),
+    店代號: r.get('店代號'), 店名: r.get('店名'), Customer_ID: r.get('Customer_ID'),
+    產品ID: r.get('產品ID'), 報價單價: r.get('報價單價'), 搭贈: r.get('搭贈'),
+    整張備註: r.get('整張備註'), 連結token: r.get('連結token'), 狀態: r.get('狀態'),
+  })).filter(r => r.報價ID); // 保險再濾一次空報價ID（表頭誤判成資料列的情況）
+}
+
+async function fetchQuoteOpenLogRows_(env, ctx) {
+  if (!env.SHEET_VISIT) return [];
+  try {
+    const rows = await fetchGvizRowsExpecting_(env.SHEET_VISIT, QUOTE_LOG_SHEET_NAME_, 'token', env, ctx);
+    return rows.map(r => ({
+      時間: r.get('時間'), token: r.get('token'), 報價單號: r.get('報價單號'),
+      店代號: r.get('店代號'), 頁面: r.get('頁面'), UA摘要: r.get('UA摘要'), IP雜湊: r.get('IP前三段雜湊'),
+    })).filter(r => r.時間); // 保險再濾一次空時間（表頭誤判成資料列的情況）
+  } catch (e) {
+    // 分頁可能還沒被建出來（使用者還沒觸發 setupQuoteLogSheet／還沒有人開過報價連結），
+    // 開啟統計視為空，不讓整個端點失敗。
+    return [];
+  }
+}
+
+// 搭贈格式「12+1」→ {buy:12, give:1}；空白／「無」視為沒有贈量（1份不拆）
+function parseBonus_(bonus) {
+  const s = String(bonus || '').trim();
+  if (!s || s === '無') return { buy: 1, give: 0 };
+  const m = s.match(/^(\d+)\+(\d+)$/);
+  if (!m) return { buy: 1, give: 0 };
+  return { buy: parseInt(m[1], 10), give: parseInt(m[2], 10) };
+}
+
+// 實際成本＝進價(成本)×買量÷(買量＋贈量)，四捨五入到元（SPEC.md §2）
+function computeActualCost_(cost, bonus) {
+  if (cost === '' || cost === null || cost === undefined || isNaN(Number(cost))) return null;
+  const { buy, give } = parseBonus_(bonus);
+  if (buy + give <= 0) return Math.round(Number(cost));
+  return Math.round(Number(cost) * buy / (buy + give));
+}
+
+async function sha256Hex_(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// IP 前三段雜湊（SPEC §3.2）：只雜湊前三段（不含最後一段，降低可逆性），IPv6 退回整串雜湊。
+async function hashIpPrefix_(ip) {
+  if (!ip) return '';
+  const parts = String(ip).split('.');
+  const prefix = parts.length === 4 ? parts.slice(0, 3).join('.') : String(ip);
+  return (await sha256Hex_(prefix)).slice(0, 16);
+}
+
+// GET /api/quote/products：排除停售（目前靠 build-quote-data.mjs 建置時的硬編清單排除，
+// AppSheet「停售」欄還沒加，加了之後要讓建置腳本改讀那一欄，見 CLAUDE.md「分批1進度」）。
+// 批發單價／建議售價取 AppSheet（QUOTE_APPSHEET_MAP，build 時的快照）；
+// 品名／顯示規格／產地／分類／特色標籤取產品 JSON（QUOTE_PRODUCTS）。
+// 產品圖片（2026-12-12 使用者確認）：不用 AppSheet「產品圖片」欄（那欄存的是 AppSheet 內部
+// 圖片參照字串，不是可以直接當 <img src> 用的網址）——改沿用既有 R2 /product-photo/ 機制，
+// key＝{代表產品ID}.jpg（跟盤點登記、店端效期用的是同一組 產品編號2／產品ID 命名，見
+// CLAUDE.md「Cloudflare Worker 環境變數與 KV / R2」）。回傳相對路徑，前端自己接上目前在打的
+// Worker origin（跟 /api/quote/products 本身用的是同一個 Worker，不用另外帶網域）。目前 R2
+// bucket（pharmacy-product-photos）裡還沒有任何檔案（2026-12-12 實測 list 是空的），所以每個
+// 產品現在都還是 404，要等照片真的上傳到 R2 才會顯示出來——這不是程式的問題。
+function quotePhotoUrl_(productId) {
+  return productId ? `/product-photo/${productId}.jpg` : '';
+}
+
+async function handleQuoteProducts(env, ctx) {
+  const products = Object.values(QUOTE_PRODUCTS).map(p => {
+    const mapEntry = QUOTE_APPSHEET_MAP[p['檔名']];
+    if (!mapEntry) return null; // AppSheet 對不上這個 JSON（見 _appsheet_map.json 的 unmatched 清單），沒有價格資料不能報價
+    return {
+      產品ID: mapEntry['產品ID'],
+      檔名: p['檔名'],
+      品名: p['產品名稱'] || '',
+      顯示規格: p['顯示規格'] || '',
+      產地: p['產地'] || '',
+      批發單價: mapEntry['批發單價'],
+      建議售價: mapEntry['建議售價'] ?? p['建議售價'] ?? null,
+      產品圖片: quotePhotoUrl_(mapEntry['產品ID']),
+      分類: p['分類'] || '',
+      特色標籤: p['特色標籤'] || [],
+    };
+  }).filter(Boolean);
+  return json({ ok: true, products });
+}
+
+// GET /api/quote/stores?q=&lat=&lng=：合併正式客戶（新客戶資料表）與開發中店家（篩選分頁）。
+function quoteDistanceKm_(lat1, lng1, lat2, lng2) {
+  if ([lat1, lng1, lat2, lng2].some(v => v === null || v === undefined || isNaN(v))) return null;
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLng = (lng2 - lng1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+  return Math.round(R * 2 * Math.asin(Math.sqrt(a)) * 10) / 10;
+}
+
+async function handleQuoteStores(request, env, ctx) {
+  const url = new URL(request.url);
+  const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+  const lat = parseFloat(url.searchParams.get('lat'));
+  const lng = parseFloat(url.searchParams.get('lng'));
+
+  const [pharmaciesRes, screeningRows, quoteRows] = await Promise.all([
+    handleGetPharmacies(null, env, ctx).then(r => r.json()).catch(() => ({ pharmacies: [] })),
+    fetchScreeningRows_(env, ctx).catch(() => []),
+    fetchQuoteRows_(env, ctx).catch(() => []),
+  ]);
+
+  // 這家店最近一次報價的建立日期（取「有效」或「已撤回」皆可，只是顯示用，不限狀態）
+  const lastQuoteDateByStore = {};
+  quoteRows.forEach(r => {
+    const key = r.Customer_ID || r.店代號;
+    if (!key) return;
+    if (!lastQuoteDateByStore[key] || String(r.建立時間) > String(lastQuoteDateByStore[key])) {
+      lastQuoteDateByStore[key] = r.建立時間;
+    }
+  });
+
+  const formalStores = (pharmaciesRes.pharmacies || []).filter(p => !p.deadReason).map(p => ({
+    店代號: p.id, 店名: p.name, 類型: '正式', 階段: null, 地址: p.address || '',
+    距離km: quoteDistanceKm_(lat, lng, p.lat, p.lng),
+    今日清單: false,
+    上次報價日: lastQuoteDateByStore[p.id] || null,
+  }));
+  const devStores = (screeningRows || []).filter(r => r.decision === '要去' && r.stage && r.stage !== '放棄' && r.stage !== '轉正式').map(r => ({
+    店代號: r.id, 店名: r.name, 類型: '開發中', 階段: r.stage, 地址: r.address || '',
+    距離km: null, // 篩選分頁目前沒有附帶座標，無法算距離
+    今日清單: false,
+    上次報價日: lastQuoteDateByStore[r.id] || null,
+  }));
+
+  let stores = [...formalStores, ...devStores];
+  if (q) {
+    stores = stores.filter(s =>
+      String(s.店名 || '').toLowerCase().includes(q) ||
+      String(s.地址 || '').toLowerCase().includes(q)
+    );
+  }
+  if (!isNaN(lat) && !isNaN(lng)) {
+    stores.sort((a, b) => (a.距離km ?? Infinity) - (b.距離km ?? Infinity));
+  }
+  return json({ ok: true, stores });
+}
+
+// GET /api/quote/last?store=：該店最近一張「有效」報價
+async function handleQuoteLast(request, env, ctx) {
+  const url = new URL(request.url);
+  const store = url.searchParams.get('store') || '';
+  if (!store) return json({ error: '缺少 store 參數' }, 400);
+
+  const rows = (await fetchQuoteRows_(env, ctx)).filter(r =>
+    r.狀態 === '有效' && (r.店代號 === store || r.Customer_ID === store)
+  );
+  if (!rows.length) return json({ ok: true, last: null });
+
+  let latestNo = null, latestTime = '';
+  rows.forEach(r => { if (String(r.建立時間) > latestTime) { latestTime = String(r.建立時間); latestNo = r.報價單號; } });
+  const items = rows.filter(r => r.報價單號 === latestNo).map(r => ({
+    產品ID: r.產品ID, 報價單價: r.報價單價, 搭贈: r.搭贈,
+  }));
+  return json({ ok: true, last: { 報價單號: latestNo, 日期: latestTime, 品項: items } });
+}
+
+// POST /api/quote：寫入客戶報價（轉送 GAS addQuote），body 格式見 TASKS-batch3.md 介面約定表
+async function handleQuoteCreate(request, env, ctx) {
+  let body;
+  try { body = await request.json(); } catch { return json({ error: '請求格式錯誤' }, 400); }
+  const { 店代號, 店名, Customer_ID, 品項, 整張備註, requestId } = body;
+  if (!店代號) return json({ error: '缺少店代號' }, 400);
+  if (!店名) return json({ error: '缺少店名' }, 400);
+  if (!Array.isArray(品項) || !品項.length) return json({ error: '缺少報價項目' }, 400);
+  if (!env.GAS_VISIT_URL) return json({ error: '缺少 GAS_VISIT_URL（wrangler secret 未設定）' }, 500);
+
+  const gasRes = await fetch(env.GAS_VISIT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'addQuote', requestId, storeId: 店代號, storeName: 店名, customerId: Customer_ID || '',
+      items: 品項.map(it => ({ productId: it.產品ID, price: it.報價單價, bonus: it.搭贈 || '' })),
+      note: 整張備註 || '', token: env.PLANNER_API_TOKEN,
+    }),
+    redirect: 'follow',
+  }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));
+
+  if (!gasRes.success) return json({ error: gasRes.error || '寫入失敗' }, 502);
+  await invalidateGvizCache_(env, env.SHEET_ORDER, QUOTE_SHEET_NAME_);
+  return json({ ok: true, 報價單號: gasRes.quoteNo, token: gasRes.token, url: `${QUOTE_PUBLIC_BASE_URL_}?t=${gasRes.token}` });
+}
+
+// POST /api/quote/revoke：撤回（轉送 GAS revokeQuote）
+async function handleQuoteRevoke(request, env, ctx) {
+  let body;
+  try { body = await request.json(); } catch { return json({ error: '請求格式錯誤' }, 400); }
+  const { 報價單號 } = body;
+  if (!報價單號) return json({ error: '缺少報價單號' }, 400);
+  if (!env.GAS_VISIT_URL) return json({ error: '缺少 GAS_VISIT_URL（wrangler secret 未設定）' }, 500);
+
+  const gasRes = await fetch(env.GAS_VISIT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'revokeQuote', quoteNo: 報價單號, token: env.PLANNER_API_TOKEN }),
+    redirect: 'follow',
+  }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));
+
+  if (!gasRes.success) return json({ error: gasRes.error || '撤回失敗' }, 502);
+  await invalidateGvizCache_(env, env.SHEET_ORDER, QUOTE_SHEET_NAME_);
+  return json({ ok: true, updated: gasRes.updated });
+}
+
+// 轉正式回填：見 writeScreeningStageStep_() 呼叫處的註解（handleFunnelResult／
+// handleFunnelCreateCustomer 轉正式成功後呼叫）
+async function backfillQuoteCustomerId_(storeId, customerId, env) {
+  if (!env.GAS_VISIT_URL) return { success: false, error: '缺少 GAS_VISIT_URL（wrangler secret 未設定）' };
+  const res = await fetch(env.GAS_VISIT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'backfillQuoteCustomerId', storeId, customerId, token: env.PLANNER_API_TOKEN }),
+    redirect: 'follow',
+  }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));
+  if (res.success) await invalidateGvizCache_(env, env.SHEET_ORDER, QUOTE_SHEET_NAME_);
+  return res;
+}
+
+// GET /api/quote/by-store?store=：SmartRoute 店家抽屜「最近報價」用
+function isAbnormalQuoteOpen_(logsForQuote) {
+  if (!logsForQuote.length) return false;
+  const distinctUa = new Set(logsForQuote.map(l => l.UA摘要).filter(Boolean));
+  if (distinctUa.size >= 3) return true;
+  return logsForQuote.some(l => {
+    const m = String(l.時間 || '').match(/(\d{1,2}):\d{2}:\d{2}$/);
+    if (!m) return false;
+    const hour = parseInt(m[1], 10);
+    return hour >= 0 && hour < 6;
+  });
+}
+
+// 依報價單號分組＋併上開啟統計，handleQuoteByStore／handleQuoteRecent 共用（2026-12-12
+// 介面補充：by-store 跟 recent 都要帶 token／url，不要分開各寫一份一樣的分組邏輯）。
+function groupQuoteRowsWithStats_(rows, logRows) {
+  const byNo = {};
+  rows.forEach(r => {
+    if (!byNo[r.報價單號]) {
+      byNo[r.報價單號] = {
+        報價單號: r.報價單號, 日期: r.建立時間, 店代號: r.店代號, 店名: r.店名,
+        品項數: 0, 狀態: r.狀態, token: r.連結token,
+      };
+    }
+    byNo[r.報價單號].品項數++;
+    // 同一單號的狀態理論上一致（撤回是整單改），萬一不一致以「有效」優先顯示
+    if (r.狀態 === '有效') byNo[r.報價單號].狀態 = '有效';
+  });
+
+  return Object.values(byNo).map(entry => {
+    const logs = logRows.filter(l => l.報價單號 === entry.報價單號);
+    const lastOpen = logs.reduce((max, l) => (String(l.時間) > max ? String(l.時間) : max), '');
+    return {
+      ...entry,
+      url: entry.token ? `${QUOTE_PUBLIC_BASE_URL_}?t=${entry.token}` : null,
+      開啟次數: logs.length,
+      最後開啟: lastOpen || null,
+      異常提醒: isAbnormalQuoteOpen_(logs),
+    };
+  }).sort((a, b) => String(b.日期).localeCompare(String(a.日期)));
+}
+
+async function handleQuoteByStore(request, env, ctx) {
+  const url = new URL(request.url);
+  const store = url.searchParams.get('store') || '';
+  if (!store) return json({ error: '缺少 store 參數' }, 400);
+
+  const [quoteRows, logRows] = await Promise.all([fetchQuoteRows_(env, ctx), fetchQuoteOpenLogRows_(env, ctx)]);
+  const mine = quoteRows.filter(r => r.店代號 === store || r.Customer_ID === store);
+  // by-store：呼叫端已經知道是哪家店，不用重複帶店代號／店名；但要帶 token／url（2026-12-12
+  // 介面補充：SmartRoute 抽屜「複製連結」用）
+  const result = groupQuoteRowsWithStats_(mine, logRows).map(({ 店代號, 店名, ...rest }) => rest);
+  return json({ ok: true, quotes: result });
+}
+
+// GET /api/quote/recent?limit=50：最近報價（不分店），手機工具「紀錄」畫面用（2026-12-12 介面補充）
+async function handleQuoteRecent(request, env, ctx) {
+  const url = new URL(request.url);
+  const limit = Math.max(1, Math.min(200, parseInt(url.searchParams.get('limit') || '50', 10) || 50));
+
+  const [quoteRows, logRows] = await Promise.all([fetchQuoteRows_(env, ctx), fetchQuoteOpenLogRows_(env, ctx)]);
+  const result = groupQuoteRowsWithStats_(quoteRows, logRows)
+    .map(({ token, ...rest }) => rest)
+    .slice(0, limit);
+  return json({ ok: true, quotes: result });
+}
+
+// GET /api/q/:token 與 GET /api/q/:token/product/:檔名：公開端點，只靠 token。
+async function handleQuotePublic(request, env, ctx, path) {
+  const rest = path.slice('/api/q/'.length); // "{token}" 或 "{token}/product/{檔名}"
+  const segs = rest.split('/').filter(Boolean);
+  const token = decodeURIComponent(segs[0] || '');
+  if (!token) return json({ error: '缺少 token' }, 400);
+
+  const quoteRows = (await fetchQuoteRows_(env, ctx)).filter(r => r.連結token === token);
+  const activeRows = quoteRows.filter(r => r.狀態 === '有效');
+  if (!activeRows.length) return json({ error: '此報價已失效或不存在' }, 404);
+
+  // 產品ID -> 檔名 反查表（從 QUOTE_APPSHEET_MAP 反轉，見 build-quote-data.mjs）
+  const idToKey = {};
+  Object.entries(QUOTE_APPSHEET_MAP).forEach(([key, m]) => { if (m['產品ID']) idToKey[m['產品ID']] = key; });
+
+  const ip = request.headers.get('CF-Connecting-IP') || '';
+  const ua = (request.headers.get('User-Agent') || '').slice(0, 120);
+  const ipHash = await hashIpPrefix_(ip);
+
+  if (segs[1] === 'product' && segs[2]) {
+    const wantedKey = decodeURIComponent(segs[2]);
+    const row = activeRows.find(r => idToKey[r.產品ID] === wantedKey);
+    if (!row) return json({ error: '此報價內沒有這個產品，或報價已失效' }, 404);
+    const productJson = QUOTE_PRODUCTS[wantedKey];
+    if (!productJson) return json({ error: '找不到產品資料' }, 404);
+
+    if (env.GAS_VISIT_URL) {
+      ctx.waitUntil(fetch(env.GAS_VISIT_URL, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logQuoteOpen', quoteToken: token, quoteNo: row.報價單號, storeId: row.店代號, page: wantedKey, ua, ipHash, token: env.PLANNER_API_TOKEN }),
+        redirect: 'follow',
+      }).catch(() => {}));
+    }
+
+    return json({
+      ok: true, 店名: row.店名,
+      ...productJson,
+      報價單價: row.報價單價, 搭贈: row.搭贈,
+    });
+  }
+
+  if (segs[1]) return json({ error: '不支援的路徑' }, 404);
+
+  const first = activeRows[0];
+  const items = activeRows.map(r => {
+    const key = idToKey[r.產品ID];
+    const p = key ? QUOTE_PRODUCTS[key] : null;
+    const cost = key ? QUOTE_APPSHEET_MAP[key]?.['成本'] : null;
+    const actualCost = computeActualCost_(cost, r.搭贈);
+    const suggestedPrice = (key ? QUOTE_APPSHEET_MAP[key]?.['建議售價'] : null) ?? p?.['建議售價'] ?? null;
+    return {
+      產品ID: r.產品ID, 檔名: key || null,
+      品名: p?.['產品名稱'] || '', 顯示規格: p?.['顯示規格'] || '', 產地: p?.['產地'] || '',
+      特色標籤: p?.['特色標籤'] || [],
+      報價單價: r.報價單價, 搭贈: r.搭贈,
+      建議售價: suggestedPrice,
+      實際成本: actualCost,
+      毛利: (suggestedPrice !== null && actualCost !== null) ? (suggestedPrice - actualCost) : null,
+      產品圖片: quotePhotoUrl_(r.產品ID),
+    };
+  });
+
+  if (env.GAS_VISIT_URL) {
+    ctx.waitUntil(fetch(env.GAS_VISIT_URL, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'logQuoteOpen', quoteToken: token, quoteNo: first.報價單號, storeId: first.店代號, page: '報價頁', ua, ipHash, token: env.PLANNER_API_TOKEN }),
+      redirect: 'follow',
+    }).catch(() => {}));
+  }
+
+  return json({ ok: true, 店名: first.店名, 報價單號: first.報價單號, 日期: first.建立時間, 整張備註: first.整張備註, 品項: items });
 }
 
 // ============================================================
