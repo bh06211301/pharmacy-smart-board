@@ -665,14 +665,11 @@
   }
 
   // ---------- 最近報價（沿用 /api/quote/by-store，SPEC 見 quote-system/TASKS-batch3.md 對話D） ----------
-  // 2026-12-12：A（Worker/GAS）對話還沒部署這支端點前，先用 QUOTE_USE_MOCK 開關接假資料開發，
-  // D 完成後把這個改成 false 再問使用者合併／部署（見 TASKS-batch3.md 整合順序）。
-  const QUOTE_USE_MOCK = true;
-  // 「複製連結」要的完整網址：by-store 介面約定（TASKS-batch3.md 對話共用表）目前只列
-  // 報價單號/日期/品項數/狀態/開啟次數/最後開啟/異常提醒，沒有附 token 或連結欄位——這裡盡量
-  // 從常見欄位名湊出連結，真的湊不出來就讓按鈕停用顯示「尚無連結」，不會因為少一個欄位就整個壞掉。
-  // 待確認：請 A 確認 by-store 要不要補一個 token/連結欄位，否則「複製連結」永遠灰色。
-  const QUOTE_WEB_BASE = 'https://bh06211301.github.io/quote-system/q.html?t=';
+  // 2026-12-12：A 已部署 Worker，回應格式實測為 {ok:true, quotes:[{報價單號,日期,品項數,狀態,
+  // token,url,開啟次數,最後開啟,異常提醒(boolean)}]}（curl 實測＋對照 feature/quote-worker
+  // worker.js handleQuoteByStore／groupQuoteRowsWithStats_ 原始碼確認，不是 TASKS-batch3.md
+  // 介面表裡原本列的那個不含 token 的版本——A 補了 token/url，異常提醒是 boolean 不是字串）。
+  const QUOTE_USE_MOCK = false;
 
   function quoteMockData_() {
     return [
@@ -681,20 +678,16 @@
       { 報價單號: 'Q26120501', 日期: '2026-12-05', 品項數: 8, 狀態: '有效', 開啟次數: 5, 最後開啟: '2026-12-06 01:20', 異常提醒: '同一連結被 4 個不同裝置開啟' },
     ];
   }
-  function quoteLinkOf_(q) {
-    if (q.url) return q.url;
-    if (q.連結) return q.連結;
-    const token = q.token || q.連結token || q.連結Token;
-    return token ? QUOTE_WEB_BASE + encodeURIComponent(token) : null;
-  }
+  // 異常提醒是 boolean（isAbnormalQuoteOpen_ 的回傳值：同一連結 3 個以上不同裝置開啟，或
+  // 00:00–06:00 開啟），這裡只負責顯示固定提示文字，具體原因在後端判斷、沒有回傳細節。
   function quoteItemHtml_(q) {
-    const link = quoteLinkOf_(q);
+    const link = q.url || null;
     const revoked = q.狀態 === '已撤回';
     return `<div class="sr-list-item">
       <div>
         <div class="sr-list-item-main">${escapeHtml(q.報價單號)}　${escapeHtml(q.日期 || '')}${revoked ? '　<span style="color:var(--sr-ink-3)">（已撤回）</span>' : ''}</div>
         <div class="sr-list-item-sub">${q.品項數 != null ? q.品項數 + ' 項' : ''}　開啟 ${q.開啟次數 || 0} 次${q.最後開啟 ? '　最後：' + escapeHtml(q.最後開啟) : ''}</div>
-        ${q.異常提醒 ? `<div class="sr-list-item-sub" style="color:var(--sr-danger);font-weight:var(--sr-weight-bold)">⚠ ${escapeHtml(q.異常提醒)}</div>` : ''}
+        ${q.異常提醒 ? `<div class="sr-list-item-sub" style="color:var(--sr-danger);font-weight:var(--sr-weight-bold)">⚠ 疑似異常開啟（多裝置或凌晨時段）</div>` : ''}
       </div>
       <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">
         <button class="sr-btn-sm" data-action="quote-copy-link" data-link="${escapeHtml(link || '')}" ${link ? '' : 'disabled title="尚無連結"'}>複製連結</button>
@@ -704,7 +697,7 @@
   }
   function quoteBlockHtml() {
     return `<div class="sr-section">
-      <div class="sr-section-title">最近報價${QUOTE_USE_MOCK ? '<span style="font-size:var(--sr-text-xs);color:var(--sr-ink-3);font-weight:normal">（測試資料）</span>' : ''}</div>
+      <div class="sr-section-title">最近報價</div>
       <div id="sr-quotes-root"><div class="sr-empty">載入中…</div></div>
     </div>`;
   }
@@ -712,7 +705,7 @@
     const root = document.getElementById('sr-quotes-root');
     if (!root) return;
     try {
-      const list = QUOTE_USE_MOCK ? quoteMockData_() : await get('/api/quote/by-store?store=' + encodeURIComponent(id));
+      const list = QUOTE_USE_MOCK ? quoteMockData_() : (await get('/api/quote/by-store?store=' + encodeURIComponent(id))).quotes || [];
       root.innerHTML = list.length ? list.map(quoteItemHtml_).join('') : '<div class="sr-empty">目前沒有報價紀錄</div>';
     } catch (e) {
       root.innerHTML = `<div class="sr-empty">載入失敗：${escapeHtml(e.message)}</div>`;
