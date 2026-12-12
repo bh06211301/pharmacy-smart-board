@@ -6599,7 +6599,9 @@ async function fetchGvizRowsExpecting_(sheetId, sheetName, expectedLabel, env, c
 async function fetchQuoteRows_(env, ctx) {
   const rows = await fetchGvizRowsExpecting_(env.SHEET_ORDER, QUOTE_SHEET_NAME_, '連結token', env, ctx);
   return rows.map(r => ({
-    報價ID: r.get('報價ID'), 報價單號: r.get('報價單號'), 建立時間: r.get('建立時間'),
+    // 2026-12-13（對話B測出來）：建立時間要先轉成 Y/M/D，不然 gviz 回的是原始 "Date(y,m,d,h,i,s)"
+    // 字串，q.html 浮水印直接印出來會變成「僅供XX參考 Date(2026,11,13,1,0,2)」。
+    報價ID: r.get('報價ID'), 報價單號: r.get('報價單號'), 建立時間: parseGvizDate(r.get('建立時間')),
     店代號: r.get('店代號'), 店名: r.get('店名'), Customer_ID: r.get('Customer_ID'),
     產品ID: r.get('產品ID'), 報價單價: r.get('報價單價'), 搭贈: r.get('搭贈'),
     整張備註: r.get('整張備註'), 連結token: r.get('連結token'), 狀態: r.get('狀態'),
