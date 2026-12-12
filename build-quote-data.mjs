@@ -113,13 +113,6 @@ function buildMap(appsheetProducts, jsonProducts) {
     jsonByNormName[normalizeName(p['產品名稱'])] = key;
   }
 
-  const groupsByKey = new Map(); // "正規化產品名稱::規格" -> variants[]
-  for (const row of appsheetProducts) {
-    const gKey = normalizeName(row.產品名稱) + '::' + row.規格;
-    if (!groupsByKey.has(gKey)) groupsByKey.set(gKey, []);
-    groupsByKey.get(gKey).push(row);
-  }
-
   // 2026-12-12 實測發現：AppSheet 的品名常是縮寫（例如「維生素D3」），跟 JSON 裡完整品名
   // （「維頓維生素D3 800IU軟膠囊」）兜不起來，exact match 只對上17/36——改成「其中一邊的
   // 正規化字串包含另一邊」，對不上的才列出來給使用者確認。
@@ -133,18 +126,37 @@ function buildMap(appsheetProducts, jsonProducts) {
     return null;
   }
 
-  const groups = [];
+  // 2026-12-12 使用者要求的二次合併：先各自判斷每一列對到哪個檔名，再用「檔名＋規格」
+  // （不是原始的「AppSheet產品名稱＋規格」）重新分組——這樣「諾力維他鈣」(1B-1F) 跟打字
+  // 不同的「諾立維他鈣」(1A) 雖然 AppSheet 名稱不同，只要對到同一個檔名同一個規格，就會
+  // 合併成一個報價選項，不會因為名稱打法不同而被拆成兩個看起來一樣的選項。
+  // NO_AUTO_MERGE_NAMES_：使用者說「先不動，等我確認哪個價格是現行的」的例外——即使對到
+  // 同一個檔名同規格，也保留原始AppSheet名稱當區分，不要自動合併掉。
+  const NO_AUTO_MERGE_NAMES_ = new Set(['樂寶益干', '德寶益干']);
+
+  const resolvedGroupsByKey = new Map(); // 最終合併key -> variants[]
   const unmatchedAppsheetNames = [];
-  for (const [gKey, variants] of groupsByKey.entries()) {
-    const sample = variants[0];
-    const isExtra = NO_JSON_PRODUCT_NAMES_.includes(sample.產品名稱);
-    const jsonKey = isExtra ? null : findJsonKey(sample.產品名稱);
+  for (const row of appsheetProducts) {
+    const isExtra = NO_JSON_PRODUCT_NAMES_.includes(row.產品名稱);
+    const jsonKey = isExtra ? null : findJsonKey(row.產品名稱);
     if (!isExtra && !jsonKey) {
-      unmatchedAppsheetNames.push({ 產品名稱: sample.產品名稱, 規格: sample.規格, 建議售價: sample.建議售價, 產品ID列表: variants.map(v => v.產品ID) });
+      unmatchedAppsheetNames.push(row);
       continue;
     }
+    const mergeKey = isExtra
+      ? ('EXTRA::' + normalizeName(row.產品名稱) + '::' + row.規格)
+      : (jsonKey + '::' + row.規格 + (NO_AUTO_MERGE_NAMES_.has(row.產品名稱) ? '::' + row.產品名稱 : ''));
+    if (!resolvedGroupsByKey.has(mergeKey)) resolvedGroupsByKey.set(mergeKey, { isExtra, jsonKey, variants: [] });
+    resolvedGroupsByKey.get(mergeKey).variants.push(row);
+  }
 
-    const priceOverride = MANUAL_PRICE_OVERRIDES_[gKey];
+  const groups = [];
+  for (const { isExtra, jsonKey, variants } of resolvedGroupsByKey.values()) {
+    const sample = variants[0];
+
+    // 人工鎖定批發單價：找這組裡任何一個變體自己的「正規化名稱::規格」是不是被鎖定過
+    // （鎖定表還是用原始AppSheet名稱key，跟合併後用什麼key分組無關，分開判斷）。
+    const priceOverride = variants.map(v => MANUAL_PRICE_OVERRIDES_[normalizeName(v.產品名稱) + '::' + v.規格]).find(Boolean);
     const price = priceOverride?.批發單價 !== undefined
       ? { value: priceOverride.批發單價, consistent: true }
       : mode(variants.map(v => v.批發單價));
@@ -211,7 +223,7 @@ async function main() {
   }
   if (unmatchedAppsheetNames.length) {
     console.log('--- AppSheet 有、JSON 沒有對應檔案（請確認是不是名稱打法不同）---');
-    unmatchedAppsheetNames.forEach(r => console.log(`  產品名稱=「${r.產品名稱}」規格=「${r.規格}」產品ID=${r.產品ID列表.join(',')}`));
+    unmatchedAppsheetNames.forEach(r => console.log(`  產品名稱=「${r.產品名稱}」規格=「${r.規格}」產品ID=${r.產品ID}`));
   }
   if (unmatchedJsonFiles.length) {
     console.log('--- JSON 有、AppSheet 沒有對應產品（這些產品目前無法在報價工具顯示價格）---');
