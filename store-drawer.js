@@ -254,6 +254,8 @@
       else if (action === 'submit-rule') submitRule(t);
       else if (action === 'gen-briefing') genBriefing();
       else if (action === 'gen-ai-summary') genAiSummary(t);
+      else if (action === 'quote-copy-link') copyQuoteLink(t);
+      else if (action === 'quote-revoke') revokeQuote(t, t.dataset.id);
       else if (action === 'timeline-filter') setTimelineFilter(t.dataset.filter);
       else if (action === 'toggle-timeline-detail') {
         const full = t.nextElementSibling;
@@ -662,6 +664,84 @@
     }
   }
 
+  // ---------- 最近報價（沿用 /api/quote/by-store，SPEC 見 quote-system/TASKS-batch3.md 對話D） ----------
+  // 2026-12-12：A（Worker/GAS）對話還沒部署這支端點前，先用 QUOTE_USE_MOCK 開關接假資料開發，
+  // D 完成後把這個改成 false 再問使用者合併／部署（見 TASKS-batch3.md 整合順序）。
+  const QUOTE_USE_MOCK = true;
+  // 「複製連結」要的完整網址：by-store 介面約定（TASKS-batch3.md 對話共用表）目前只列
+  // 報價單號/日期/品項數/狀態/開啟次數/最後開啟/異常提醒，沒有附 token 或連結欄位——這裡盡量
+  // 從常見欄位名湊出連結，真的湊不出來就讓按鈕停用顯示「尚無連結」，不會因為少一個欄位就整個壞掉。
+  // 待確認：請 A 確認 by-store 要不要補一個 token/連結欄位，否則「複製連結」永遠灰色。
+  const QUOTE_WEB_BASE = 'https://bh06211301.github.io/quote-system/q.html?t=';
+
+  function quoteMockData_() {
+    return [
+      { 報價單號: 'Q26121101', 日期: '2026-12-11', 品項數: 6, 狀態: '有效', 開啟次數: 2, 最後開啟: '2026-12-11 20:15', 異常提醒: '', token: 'mocktoken1234567890ab' },
+      { 報價單號: 'Q26120901', 日期: '2026-12-09', 品項數: 3, 狀態: '已撤回', 開啟次數: 0, 最後開啟: '', 異常提醒: '' },
+      { 報價單號: 'Q26120501', 日期: '2026-12-05', 品項數: 8, 狀態: '有效', 開啟次數: 5, 最後開啟: '2026-12-06 01:20', 異常提醒: '同一連結被 4 個不同裝置開啟' },
+    ];
+  }
+  function quoteLinkOf_(q) {
+    if (q.url) return q.url;
+    if (q.連結) return q.連結;
+    const token = q.token || q.連結token || q.連結Token;
+    return token ? QUOTE_WEB_BASE + encodeURIComponent(token) : null;
+  }
+  function quoteItemHtml_(q) {
+    const link = quoteLinkOf_(q);
+    const revoked = q.狀態 === '已撤回';
+    return `<div class="sr-list-item">
+      <div>
+        <div class="sr-list-item-main">${escapeHtml(q.報價單號)}　${escapeHtml(q.日期 || '')}${revoked ? '　<span style="color:var(--sr-ink-3)">（已撤回）</span>' : ''}</div>
+        <div class="sr-list-item-sub">${q.品項數 != null ? q.品項數 + ' 項' : ''}　開啟 ${q.開啟次數 || 0} 次${q.最後開啟 ? '　最後：' + escapeHtml(q.最後開啟) : ''}</div>
+        ${q.異常提醒 ? `<div class="sr-list-item-sub" style="color:var(--sr-danger);font-weight:var(--sr-weight-bold)">⚠ ${escapeHtml(q.異常提醒)}</div>` : ''}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">
+        <button class="sr-btn-sm" data-action="quote-copy-link" data-link="${escapeHtml(link || '')}" ${link ? '' : 'disabled title="尚無連結"'}>複製連結</button>
+        <button class="sr-btn-sm" data-action="quote-revoke" data-id="${escapeHtml(q.報價單號)}" ${revoked ? 'disabled' : ''}>撤回</button>
+      </div>
+    </div>`;
+  }
+  function quoteBlockHtml() {
+    return `<div class="sr-section">
+      <div class="sr-section-title">最近報價${QUOTE_USE_MOCK ? '<span style="font-size:var(--sr-text-xs);color:var(--sr-ink-3);font-weight:normal">（測試資料）</span>' : ''}</div>
+      <div id="sr-quotes-root"><div class="sr-empty">載入中…</div></div>
+    </div>`;
+  }
+  async function loadQuotes(id) {
+    const root = document.getElementById('sr-quotes-root');
+    if (!root) return;
+    try {
+      const list = QUOTE_USE_MOCK ? quoteMockData_() : await get('/api/quote/by-store?store=' + encodeURIComponent(id));
+      root.innerHTML = list.length ? list.map(quoteItemHtml_).join('') : '<div class="sr-empty">目前沒有報價紀錄</div>';
+    } catch (e) {
+      root.innerHTML = `<div class="sr-empty">載入失敗：${escapeHtml(e.message)}</div>`;
+    }
+  }
+  async function copyQuoteLink(btn) {
+    const link = btn.dataset.link;
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      toast('已複製連結');
+    } catch (e) {
+      toast('複製失敗：' + e.message, true);
+    }
+  }
+  async function revokeQuote(btn, quoteNo) {
+    if (!confirm(`確定撤回報價 ${quoteNo}？撤回後對方開啟連結會顯示已失效。`)) return;
+    await withBusy(btn, '撤回中…', async () => {
+      if (QUOTE_USE_MOCK) {
+        toast('（測試資料）已撤回');
+        await loadQuotes(currentId);
+        return;
+      }
+      await post('/api/quote/revoke', { 報價單號: quoteNo });
+      toast('已撤回');
+      await loadQuotes(currentId);
+    });
+  }
+
   // ---------- 加入今天：共用最小實作（2026-12-10） ----------
   // 給沒有 window.addAnchor／window.toggleCol2 的頁面（customers.html／funnel.html／monthly.html／
   // followups.html／records.html）用。planner.html 本身有 addAnchor/toggleCol2，行為完全不變，
@@ -889,6 +969,7 @@
           <div class="sr-section-title">進貨</div>
           <div id="sr-orders-root"><div class="sr-empty">載入中…</div></div>
         </div>
+        ${quoteBlockHtml()}
         ${data.type === 'new-store' ? screeningBlockHtml(data) : ''}
         <div class="sr-section" style="border-bottom:none">
           <div class="sr-section-title">漏斗歷程</div>
@@ -900,6 +981,7 @@
     loadAiSummary(data.id);
     loadTimeline(data.id);
     loadOrders(data.id);
+    loadQuotes(data.id);
     // 共用「加入今天」預檢查：只有沒有 window.addAnchor 的頁面才需要（planner.html 自己的
     // anchors/todayList 狀態已經知道今天有哪些店，不用另外查一次）。
     if (typeof window.addAnchor !== 'function') srCheckAlreadyInToday_();
@@ -916,5 +998,7 @@
     _submitRule: submitRule,
     _genBriefing: genBriefing,
     _addToday: addToday,
+    _copyQuoteLink: copyQuoteLink,
+    _revokeQuote: revokeQuote,
   };
 })();
