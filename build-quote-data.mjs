@@ -3,11 +3,16 @@
 // AppSheet 產品ID ↔ 檔名 的對照表。用品名比對；對不上的列印出來、不寫進對照表，交給使用者確認
 // （TASKS-batch3.md 對話A第2項要求）。
 //
+// 2026-12-12 使用者決定：同一個產品有多種包裝規格在賣時（例如富美樂B錠50粒/100粒），報價
+// 選單要列出多個可分開點選的規格選項，各自帶自己的批發價——所以輸出單位是「(品名正規化::
+// AppSheet規格)」一組，不是「檔名」一組；一個檔名可以對應到好幾組（多規格），也可以沒有檔名
+// （NO_JSON_PRODUCT_NAMES_，還沒建檔但在賣的產品）。
+//
 // 用法：node build-quote-data.mjs（在 pharmacy-smart-board/ 底下執行）
 // 產出：
 //   pharmacy-smart-board/quote-products-data.js      — 完整產品 JSON，鍵＝檔名（不含 .json）
-//   pharmacy-smart-board/quote-appsheet-map-data.js  — { 產品ID: 檔名 } 對照表（給 worker.js 用）
-//   quote-system/data/products/_appsheet_map.json    — 同上對照表，存一份在 quote-system 方便人看
+//   pharmacy-smart-board/quote-appsheet-map-data.js  — QUOTE_APPSHEET_GROUPS 陣列（給 worker.js 用）
+//   quote-system/data/products/_appsheet_map.json    — 同上＋對不上的清單，存一份方便人看
 // 不會動到任何 Google 試算表、不會部署，純產檔案。
 
 import fs from 'node:fs';
@@ -36,9 +41,6 @@ function readProductJsonFiles() {
 // 2026-12-12 使用者確認：AppSheet 的「產品清單」其實就在 SHEET_PRODUCT（1tyJYRWVPl...）這份
 // 試算表裡，分頁名稱「產品清單」（不是預設的「工作表1」型錄分頁），已經有 產品ID／產品名稱／
 // 種類／備註／規格／產品條碼／建議售價／批發單價／產品圖片／成本 等欄位，不用新增。
-// 同一個產品會有好幾個 產品ID（不同包裝款式各一筆，例如富美樂B錠有 6A/6AS/6B/6BS/...），
-// 報價時以「產品名稱＋規格」合併成一個選項，批發單價取該組最常見的值，組內不一致的列出來
-// 給使用者確認（不自動選、不猜）。
 const STOPPED_SALE_NAMES_ = ['高單位綜合維他命B群', '通便樂腸溶錠', '新泰康退熱貼', '健兒脹氣膏'];
 
 async function fetchAppsheetProducts() {
@@ -60,7 +62,6 @@ async function fetchAppsheetProducts() {
     建議售價: Number(get(row, '建議售價')) || null,
     批發單價: Number(get(row, '批發單價')) || null,
     成本: Number(get(row, '成本')) || null,
-    產品圖片: String(get(row, '產品圖片') || '').trim(),
   })).filter(r => r.產品ID && r.產品名稱 && !STOPPED_SALE_NAMES_.includes(r.產品名稱));
 }
 
@@ -74,8 +75,18 @@ function normalizeName(s) {
 // 1. 名稱打法不同、品名比對對不上，使用者確認同一個產品：
 const MANUAL_NAME_OVERRIDES_ = {
   '樂寶益干': '朝鮮薊-德寶益干', // 使用者確認：AppSheet「樂寶益干」300顆5000元＝這份JSON
+  '新葉黃素第二代膠囊(易晶明)': '葉黃素-新葉黃素第二代膠囊(易晶明)', // JSON內字順顛倒：易晶明（新葉黃素第二代膠囊）
+  '舒伯特葡萄糖': '葡萄糖-舒伯特葡萄糖',
+  '諾力維他鈣': '葡萄糖胺-諾立維他鈣', // 使用者確認：AppSheet「力」是打錯字，應為「立」
+  '寶貝虎葡萄糖': '葡萄糖-寶貝虎葡萄糖',
+  '渼聖能B12': 'B12-渼維能B12膠囊食品', // 使用者確認：正確名稱是「渼維能」，AppSheet待改
 };
-// 2. 組內批發單價不一致，使用者說要用哪個值（不要用 mode 自動選的）：
+
+// 2. 還在賣但 quote-system/data/products/ 還沒建檔的產品——報價清單照樣要顯示（品名/規格/
+//    價格取 AppSheet），但沒有產品詳細頁可連（前端點了不跳頁，沒有成分/研究/競品資料）。
+const NO_JSON_PRODUCT_NAMES_ = ['強力褐藻醣膠'];
+
+// 3. 組內批發單價不一致，使用者說要用哪個值（不要用 mode 自動選的）：
 //    key＝正規化產品名稱::規格，跟 buildMap() 的 groupsByKey 用同一個 key 格式。
 const MANUAL_PRICE_OVERRIDES_ = {
   // 富美樂B錠(富維康B-50) 100/粒：AppSheet 6A/6C 目前寫 450 是舊值（使用者會自己改成400），
@@ -94,7 +105,8 @@ function mode(nums) {
   return { value: best, consistent: counts.size === 1 };
 }
 
-// 合併「產品名稱＋規格」成一組，再用品名比對到 quote-system 的產品 JSON（「檔名」）
+// 合併「產品名稱＋規格」成一組，再用品名比對到 quote-system 的產品 JSON（「檔名」）。
+// 一個 group＝報價選單裡一個可點選的項目，不是一個檔名一個——同檔名多規格會輸出多組。
 function buildMap(appsheetProducts, jsonProducts) {
   const jsonByNormName = {};
   for (const [key, p] of Object.entries(jsonProducts)) {
@@ -108,9 +120,9 @@ function buildMap(appsheetProducts, jsonProducts) {
     groupsByKey.get(gKey).push(row);
   }
 
-  // 2026-12-12 實測發現：AppSheet 的品名常是縮寫（例如「維生素D3」「渼聖能B12」），跟 JSON
-  // 裡完整品名（「維頓維生素D3 800IU軟膠囊」「渼維能B12膠囊食品」）兜不起來，exact match
-  // 只對上17/36——改成「其中一邊的正規化字串包含另一邊」，對不上的才列出來給使用者確認。
+  // 2026-12-12 實測發現：AppSheet 的品名常是縮寫（例如「維生素D3」），跟 JSON 裡完整品名
+  // （「維頓維生素D3 800IU軟膠囊」）兜不起來，exact match 只對上17/36——改成「其中一邊的
+  // 正規化字串包含另一邊」，對不上的才列出來給使用者確認。
   function findJsonKey(appsheetName) {
     if (MANUAL_NAME_OVERRIDES_[appsheetName]) return MANUAL_NAME_OVERRIDES_[appsheetName];
     const norm = normalizeName(appsheetName);
@@ -125,40 +137,56 @@ function buildMap(appsheetProducts, jsonProducts) {
   const unmatchedAppsheetNames = [];
   for (const [gKey, variants] of groupsByKey.entries()) {
     const sample = variants[0];
-    const jsonKey = findJsonKey(sample.產品名稱);
-    if (!jsonKey) {
+    const isExtra = NO_JSON_PRODUCT_NAMES_.includes(sample.產品名稱);
+    const jsonKey = isExtra ? null : findJsonKey(sample.產品名稱);
+    if (!isExtra && !jsonKey) {
       unmatchedAppsheetNames.push({ 產品名稱: sample.產品名稱, 規格: sample.規格, 建議售價: sample.建議售價, 產品ID列表: variants.map(v => v.產品ID) });
       continue;
     }
+
     const priceOverride = MANUAL_PRICE_OVERRIDES_[gKey];
     const price = priceOverride?.批發單價 !== undefined
       ? { value: priceOverride.批發單價, consistent: true }
       : mode(variants.map(v => v.批發單價));
     const sell = mode(variants.map(v => v.建議售價));
     const cost = mode(variants.map(v => v.成本));
-    const photo = variants.map(v => v.產品圖片).find(Boolean) || '';
     // 代表產品ID：批發單價最常見值（或人工鎖定值）所屬的第一個變體；人工鎖定時找不到剛好等於
     // 該值的變體也沒關係，退回 sample——代表產品ID只是「寫入報價表時用哪一筆的ID」，批發單價
     // 本身已經是鎖定值，不受代表ID選到誰影響。
     const representative = variants.find(v => v.批發單價 === price.value) || sample;
+
     groups.push({
-      檔名: jsonKey,
+      檔名: jsonKey, // null＝沒有JSON可連詳細頁（extra 產品）
+      品名: isExtra ? sample.產品名稱 : null, // 一般有JSON的從JSON取品名；extra才用AppSheet的
+      規格: sample.規格, // AppSheet原始規格字串，同檔名多組時用這個分辨規格選項
       代表產品ID: representative.產品ID,
+      全部產品ID: variants.map(v => v.產品ID), // worker.js 建「產品ID -> 這組」反查表要用到，不只代表ID
       批發單價: price.value,
       批發單價不一致: !price.consistent,
       建議售價: sell.value,
       建議售價不一致: !sell.consistent,
       成本: cost.value,
       成本不一致: !cost.consistent,
-      產品圖片: photo,
       variants: variants.map(v => ({ 產品ID: v.產品ID, 規格: v.規格, 批發單價: v.批發單價, 建議售價: v.建議售價, 成本: v.成本 })),
     });
   }
 
-  const matchedJsonKeys = new Set(groups.map(g => g.檔名));
+  const matchedJsonKeys = new Set(groups.map(g => g.檔名).filter(Boolean));
   const unmatchedJsonFiles = Object.keys(jsonProducts).filter(k => !matchedJsonKeys.has(k));
 
-  return { groups, unmatchedAppsheetNames, unmatchedJsonFiles };
+  // 保險檢查：同一個檔名＋同一個規格字串出現兩組——不是正常的多包裝規格（那種規格字串本來
+  // 就不同，不會撞在一起），是真的重複資料或打錯。2026-12-12 實測踩到一個：AppSheet
+  // 「樂寶益干」(44A,批發2300) 跟「德寶益干」(24A,批發2100) 兩筆名稱不同但規格同樣是300/顆、
+  // 建議售價同樣5000，疑似同一個產品被重複key成兩筆；使用者還沒確認要不要清掉其中一筆，
+  // 這裡先各自列成一個報價選項，不自動合併/不自動刪，只印出來提醒。
+  const dupCheck = {};
+  groups.filter(g => g.檔名).forEach(g => {
+    const k = g.檔名 + '::' + g.規格;
+    (dupCheck[k] = dupCheck[k] || []).push(g);
+  });
+  const duplicateSameSpec = Object.entries(dupCheck).filter(([, gs]) => gs.length > 1);
+
+  return { groups, unmatchedAppsheetNames, unmatchedJsonFiles, duplicateSameSpec };
 }
 
 async function main() {
@@ -168,13 +196,18 @@ async function main() {
   const appsheetProducts = await fetchAppsheetProducts();
   console.log(`AppSheet 產品清單共 ${appsheetProducts.length} 列`);
 
-  const { groups, unmatchedAppsheetNames, unmatchedJsonFiles } = buildMap(appsheetProducts, jsonProducts);
-  console.log(`合併出 ${groups.length} 組（名稱＋規格），AppSheet對不上JSON ${unmatchedAppsheetNames.length} 組，JSON對不上AppSheet ${unmatchedJsonFiles.length} 個`);
+  const { groups, unmatchedAppsheetNames, unmatchedJsonFiles, duplicateSameSpec } = buildMap(appsheetProducts, jsonProducts);
+  console.log(`合併出 ${groups.length} 組報價選項，AppSheet對不上JSON ${unmatchedAppsheetNames.length} 組，JSON對不上AppSheet ${unmatchedJsonFiles.length} 個`);
+
+  if (duplicateSameSpec.length) {
+    console.log('--- ⚠ 同檔名同規格出現兩組，疑似AppSheet重複資料，請確認要不要清掉其中一筆 ---');
+    duplicateSameSpec.forEach(([key, gs]) => console.log(`  ${key}　共${gs.length}組：${JSON.stringify(gs.map(g => g.variants))}`));
+  }
 
   const priceInconsistent = groups.filter(g => g.批發單價不一致 || g.建議售價不一致 || g.成本不一致);
   if (priceInconsistent.length) {
     console.log('--- 組內價格不一致，請確認（目前先用最常見值，不一致的沒有自動選）---');
-    priceInconsistent.forEach(g => console.log(`  檔名=${g.檔名}　批發單價不一致=${g.批發單價不一致}　建議售價不一致=${g.建議售價不一致}　成本不一致=${g.成本不一致}　variants=${JSON.stringify(g.variants)}`));
+    priceInconsistent.forEach(g => console.log(`  檔名=${g.檔名}　規格=${g.規格}　批發單價不一致=${g.批發單價不一致}　建議售價不一致=${g.建議售價不一致}　成本不一致=${g.成本不一致}　variants=${JSON.stringify(g.variants)}`));
   }
   if (unmatchedAppsheetNames.length) {
     console.log('--- AppSheet 有、JSON 沒有對應檔案（請確認是不是名稱打法不同）---');
@@ -185,14 +218,6 @@ async function main() {
     unmatchedJsonFiles.forEach(k => console.log(`  檔名=${k}`));
   }
 
-  // Worker 用的對照表：檔名 -> {代表產品ID, 批發單價, 建議售價, 成本, 產品圖片}
-  const quoteAppsheetMap = {};
-  groups.forEach(g => {
-    quoteAppsheetMap[g.檔名] = {
-      產品ID: g.代表產品ID, 批發單價: g.批發單價, 建議售價: g.建議售價, 成本: g.成本, 產品圖片: g.產品圖片,
-    };
-  });
-
   fs.writeFileSync(
     path.join('.', 'quote-products-data.js'),
     `// 自動產生，勿手動編輯——改 quote-system/data/products/*.json 後重跑 build-quote-data.mjs\n` +
@@ -201,13 +226,15 @@ async function main() {
   fs.writeFileSync(
     path.join('.', 'quote-appsheet-map-data.js'),
     `// 自動產生，勿手動編輯——改 quote-system/data/products/*.json 或 AppSheet 產品清單後重跑 build-quote-data.mjs\n` +
-    `// 檔名 -> {產品ID(代表變體), 批發單價, 建議售價, 成本, 產品圖片}（同名同規格的多個包裝款式已合併，見\n` +
-    `// build-quote-data.mjs 執行時印出的「組內價格不一致」清單）\n` +
-    `export const QUOTE_APPSHEET_MAP = ${JSON.stringify(quoteAppsheetMap, null, 2)};\n`
+    `// 一個元素＝報價選單一個可點選項目（同一個檔名可能出現多筆，各自代表一種包裝規格）：\n` +
+    `// {檔名(null=沒有JSON詳細頁), 品名(只有檔名=null時才有值), 規格, 代表產品ID, 全部產品ID,\n` +
+    `//  批發單價, 建議售價, 成本, ...不一致旗標}。worker.js 用 全部產品ID 建「產品ID -> 這組」\n` +
+    `// 的反查表，不是只用代表產品ID。\n` +
+    `export const QUOTE_APPSHEET_GROUPS = ${JSON.stringify(groups, null, 2)};\n`
   );
   fs.writeFileSync(
     path.join(PRODUCTS_DIR, '_appsheet_map.json'),
-    JSON.stringify({ groups, unmatchedAppsheetNames, unmatchedJsonFiles }, null, 2)
+    JSON.stringify({ groups, unmatchedAppsheetNames, unmatchedJsonFiles, duplicateSameSpec }, null, 2)
   );
   console.log('已寫出 quote-products-data.js、quote-appsheet-map-data.js、_appsheet_map.json');
 }

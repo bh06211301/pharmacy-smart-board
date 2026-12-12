@@ -46,7 +46,7 @@ import { buildDepartureBrief_, DEMO_BRIEF_INPUT_, extractNextReminder_ } from '.
 // runtime 讀檔——Worker 執行環境沒有檔案系統。改了 quote-system/data/products/*.json 或
 // AppSheet 產品清單之後，要重跑 `node build-quote-data.mjs` 再部署，這兩個檔案才會更新。
 import { QUOTE_PRODUCTS } from './quote-products-data.js';
-import { QUOTE_APPSHEET_MAP } from './quote-appsheet-map-data.js';
+import { QUOTE_APPSHEET_GROUPS } from './quote-appsheet-map-data.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_MODEL_PRO = 'gemini-3.5-flash-lite';
@@ -6575,7 +6575,7 @@ async function handleTagSuggest(request, env, ctx) {
 
 // ============================================================
 // 報價系統分批3（對話A）：quote-system/TASKS-batch3.md「介面約定」表
-// 產品資料來自 build-quote-data.mjs 打包的 QUOTE_PRODUCTS／QUOTE_APPSHEET_MAP（見檔頭 import
+// 產品資料來自 build-quote-data.mjs 打包的 QUOTE_PRODUCTS／QUOTE_APPSHEET_GROUPS（見檔頭 import
 // 說明），客戶報價本身讀寫走 env.SHEET_ORDER 的「客戶報價」分頁（gviz 讀、GAS 寫），
 // 開啟紀錄讀寫走 env.SHEET_VISIT（gas-backend 所在試算表）的「報價開啟紀錄」分頁。
 // ============================================================
@@ -6651,38 +6651,54 @@ async function hashIpPrefix_(ip) {
   return (await sha256Hex_(prefix)).slice(0, 16);
 }
 
-// GET /api/quote/products：排除停售（目前靠 build-quote-data.mjs 建置時的硬編清單排除，
-// AppSheet「停售」欄還沒加，加了之後要讓建置腳本改讀那一欄，見 CLAUDE.md「分批1進度」）。
-// 批發單價／建議售價取 AppSheet（QUOTE_APPSHEET_MAP，build 時的快照）；
-// 品名／顯示規格／產地／分類／特色標籤取產品 JSON（QUOTE_PRODUCTS）。
 // 產品圖片（2026-12-12 使用者確認）：不用 AppSheet「產品圖片」欄（那欄存的是 AppSheet 內部
 // 圖片參照字串，不是可以直接當 <img src> 用的網址）——改沿用既有 R2 /product-photo/ 機制，
-// key＝{代表產品ID}.jpg（跟盤點登記、店端效期用的是同一組 產品編號2／產品ID 命名，見
-// CLAUDE.md「Cloudflare Worker 環境變數與 KV / R2」）。回傳相對路徑，前端自己接上目前在打的
-// Worker origin（跟 /api/quote/products 本身用的是同一個 Worker，不用另外帶網域）。目前 R2
-// bucket（pharmacy-product-photos）裡還沒有任何檔案（2026-12-12 實測 list 是空的），所以每個
-// 產品現在都還是 404，要等照片真的上傳到 R2 才會顯示出來——這不是程式的問題。
+// key＝{產品ID}.jpg（跟盤點登記、店端效期用的是同一組 產品編號2／產品ID 命名，見 CLAUDE.md
+// 「Cloudflare Worker 環境變數與 KV / R2」）。回傳相對路徑，前端自己接上目前在打的 Worker
+// origin。目前 R2 bucket（pharmacy-product-photos）裡還沒有任何檔案（2026-12-12 實測 list 是
+// 空的），所以每個產品現在都還是 404，要等照片真的上傳到 R2 才會顯示出來——這不是程式的問題。
 function quotePhotoUrl_(productId) {
   return productId ? `/product-photo/${productId}.jpg` : '';
 }
 
+// AppSheet 原始規格字串轉成跟 JSON「顯示規格」同樣風格的簡短標籤（去掉斜線分隔，例："50/粒"→"50粒"）
+function cleanSpecLabel_(spec) {
+  return String(spec || '').replace(/\//g, '').trim();
+}
+
+// 2026-12-12（使用者決定）：同一個檔名有多種包裝規格時，報價選單要列出多個可分開點選的
+// 選項；QUOTE_APPSHEET_GROUPS 本來就是「一個規格一組」，這裡只需要知道每個檔名總共展開成
+// 幾組，用來決定顯示規格要不要帶上規格字串（只有一組時沿用 JSON 原本寫好的「顯示規格」，
+// 比 AppSheet 原始字串好看；多組時才需要靠規格字串分辨，改用 AppSheet 規格）。
+function countGroupsPerFile_() {
+  const counts = {};
+  QUOTE_APPSHEET_GROUPS.forEach(g => { if (g.檔名) counts[g.檔名] = (counts[g.檔名] || 0) + 1; });
+  return counts;
+}
+
+// GET /api/quote/products：排除停售（目前靠 build-quote-data.mjs 建置時的硬編清單排除，
+// AppSheet「停售」欄還沒加，加了之後要讓建置腳本改讀那一欄，見 CLAUDE.md「分批1進度」）。
+// 批發單價／建議售價取 AppSheet（QUOTE_APPSHEET_GROUPS，build 時的快照）；品名／產地／分類／
+// 特色標籤取產品 JSON（QUOTE_PRODUCTS）；沒有JSON的產品（例：強力褐藻醣膠，2026-12-12 使用者
+// 確認還在賣但沒建檔）品名/顯示規格直接用 AppSheet 的，產地/分類/特色標籤留空、沒有詳細頁。
 async function handleQuoteProducts(env, ctx) {
-  const products = Object.values(QUOTE_PRODUCTS).map(p => {
-    const mapEntry = QUOTE_APPSHEET_MAP[p['檔名']];
-    if (!mapEntry) return null; // AppSheet 對不上這個 JSON（見 _appsheet_map.json 的 unmatched 清單），沒有價格資料不能報價
+  const groupsPerFile = countGroupsPerFile_();
+  const products = QUOTE_APPSHEET_GROUPS.map(g => {
+    const p = g.檔名 ? QUOTE_PRODUCTS[g.檔名] : null;
+    const multiSpec = g.檔名 && groupsPerFile[g.檔名] > 1;
     return {
-      產品ID: mapEntry['產品ID'],
-      檔名: p['檔名'],
-      品名: p['產品名稱'] || '',
-      顯示規格: p['顯示規格'] || '',
-      產地: p['產地'] || '',
-      批發單價: mapEntry['批發單價'],
-      建議售價: mapEntry['建議售價'] ?? p['建議售價'] ?? null,
-      產品圖片: quotePhotoUrl_(mapEntry['產品ID']),
-      分類: p['分類'] || '',
-      特色標籤: p['特色標籤'] || [],
+      產品ID: g.代表產品ID,
+      檔名: g.檔名,
+      品名: (p ? p['產品名稱'] : g.品名) || '',
+      顯示規格: multiSpec || !p ? cleanSpecLabel_(g.規格) : (p['顯示規格'] || cleanSpecLabel_(g.規格)),
+      產地: p?.['產地'] || '',
+      批發單價: g.批發單價,
+      建議售價: g.建議售價 ?? p?.['建議售價'] ?? null,
+      產品圖片: quotePhotoUrl_(g.代表產品ID),
+      分類: p?.['分類'] || '',
+      特色標籤: p?.['特色標籤'] || [],
     };
-  }).filter(Boolean);
+  });
   return json({ ok: true, products });
 }
 
@@ -6901,9 +6917,13 @@ async function handleQuotePublic(request, env, ctx, path) {
   const activeRows = quoteRows.filter(r => r.狀態 === '有效');
   if (!activeRows.length) return json({ error: '此報價已失效或不存在' }, 404);
 
-  // 產品ID -> 檔名 反查表（從 QUOTE_APPSHEET_MAP 反轉，見 build-quote-data.mjs）
+  // 產品ID -> 所屬的那組（含檔名/成本/建議售價），從 QUOTE_APPSHEET_GROUPS 的「全部產品ID」
+  // 展開——不是只用代表產品ID，因為報價表裡實際存的可能是同組裡任何一個包裝款式的ID
+  // （見 build-quote-data.mjs「全部產品ID」欄位說明）。
+  const groupByProductId = {};
+  QUOTE_APPSHEET_GROUPS.forEach(g => { (g.全部產品ID || []).forEach(id => { groupByProductId[id] = g; }); });
   const idToKey = {};
-  Object.entries(QUOTE_APPSHEET_MAP).forEach(([key, m]) => { if (m['產品ID']) idToKey[m['產品ID']] = key; });
+  Object.values(groupByProductId).forEach(g => { if (g.檔名) g.全部產品ID.forEach(id => { idToKey[id] = g.檔名; }); });
 
   const ip = request.headers.get('CF-Connecting-IP') || '';
   const ua = (request.headers.get('User-Agent') || '').slice(0, 120);
@@ -6935,14 +6955,14 @@ async function handleQuotePublic(request, env, ctx, path) {
 
   const first = activeRows[0];
   const items = activeRows.map(r => {
-    const key = idToKey[r.產品ID];
+    const g = groupByProductId[r.產品ID];
+    const key = g?.檔名 || null;
     const p = key ? QUOTE_PRODUCTS[key] : null;
-    const cost = key ? QUOTE_APPSHEET_MAP[key]?.['成本'] : null;
-    const actualCost = computeActualCost_(cost, r.搭贈);
-    const suggestedPrice = (key ? QUOTE_APPSHEET_MAP[key]?.['建議售價'] : null) ?? p?.['建議售價'] ?? null;
+    const actualCost = computeActualCost_(g?.成本 ?? null, r.搭贈);
+    const suggestedPrice = (g?.建議售價 ?? null) ?? p?.['建議售價'] ?? null;
     return {
-      產品ID: r.產品ID, 檔名: key || null,
-      品名: p?.['產品名稱'] || '', 顯示規格: p?.['顯示規格'] || '', 產地: p?.['產地'] || '',
+      產品ID: r.產品ID, 檔名: key,
+      品名: p?.['產品名稱'] || g?.品名 || '', 顯示規格: p?.['顯示規格'] || cleanSpecLabel_(g?.規格) || '', 產地: p?.['產地'] || '',
       特色標籤: p?.['特色標籤'] || [],
       報價單價: r.報價單價, 搭贈: r.搭贈,
       建議售價: suggestedPrice,
