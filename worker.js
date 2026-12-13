@@ -6632,12 +6632,15 @@ function parseBonus_(bonus) {
   return { buy: parseInt(m[1], 10), give: parseInt(m[2], 10) };
 }
 
-// 實際成本＝進價(成本)×買量÷(買量＋贈量)，四捨五入到元（SPEC.md §2）
-function computeActualCost_(cost, bonus) {
-  if (cost === '' || cost === null || cost === undefined || isNaN(Number(cost))) return null;
+// 實際成本＝進價×買量÷(買量＋贈量)，四捨五入到元（SPEC.md §2）。「進價」＝這張報價單的
+// 報價單價（業務實際報給這家店的價格），不是 AppSheet 的「成本」或「批發單價」欄——2026-12-14
+// 使用者發現的bug：原本錯用了 AppSheet「成本」欄，導致毛利算出來的數字跟報價單價完全無關
+// （6B算出650，其實是900-250，250正是AppSheet成本欄，不是用報價單價400算的）。
+function computeActualCost_(quotedPrice, bonus) {
+  if (quotedPrice === '' || quotedPrice === null || quotedPrice === undefined || isNaN(Number(quotedPrice))) return null;
   const { buy, give } = parseBonus_(bonus);
-  if (buy + give <= 0) return Math.round(Number(cost));
-  return Math.round(Number(cost) * buy / (buy + give));
+  if (buy + give <= 0) return Math.round(Number(quotedPrice));
+  return Math.round(Number(quotedPrice) * buy / (buy + give));
 }
 
 async function sha256Hex_(text) {
@@ -6808,23 +6811,28 @@ async function handleQuoteCreate(request, env, ctx) {
 }
 
 // POST /api/quote/revoke：撤回（轉送 GAS revokeQuote）
+// 2026-12-14（使用者要求）：接受 token 或 報價單號 任一個定位要撤回哪張（token優先，見
+// QuoteActions.js handleRevokeQuote_ 的說明）——同一個報價單號理論上不會重複，但單號產生
+// 邏輯之前有撞號問題（已修，見 nextQuoteNo_），token 才是 SPEC 保證唯一的欄位，呼叫端
+// 能帶 token 就儘量帶。C（web/api.js）、D（store-drawer.js）要配合改成優先傳 token，
+// 不是只傳 報價單號——見這次回報裡列出的檔案/行號。
 async function handleQuoteRevoke(request, env, ctx) {
   let body;
   try { body = await request.json(); } catch { return json({ error: '請求格式錯誤' }, 400); }
-  const { 報價單號 } = body;
-  if (!報價單號) return json({ error: '缺少報價單號' }, 400);
+  const { token, 報價單號 } = body;
+  if (!token && !報價單號) return json({ error: '缺少 token 或報價單號' }, 400);
   if (!env.GAS_VISIT_URL) return json({ error: '缺少 GAS_VISIT_URL（wrangler secret 未設定）' }, 500);
 
   const gasRes = await fetch(env.GAS_VISIT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'revokeQuote', quoteNo: 報價單號, token: env.PLANNER_API_TOKEN }),
+    body: JSON.stringify({ action: 'revokeQuote', quoteToken: token, quoteNo: 報價單號, token: env.PLANNER_API_TOKEN }),
     redirect: 'follow',
   }).then(r => r.json()).catch(e => ({ success: false, error: String(e && e.message || e) }));
 
   if (!gasRes.success) return json({ error: gasRes.error || '撤回失敗' }, 502);
   await invalidateGvizCache_(env, env.SHEET_ORDER, QUOTE_SHEET_NAME_);
-  return json({ ok: true, updated: gasRes.updated });
+  return json({ ok: true, 報價單號: gasRes.quoteNo, updated: gasRes.updated });
 }
 
 // 轉正式回填：見 writeScreeningStageStep_() 呼叫處的註解（handleFunnelResult／
@@ -6919,7 +6927,7 @@ async function handleQuotePublic(request, env, ctx, path) {
   const activeRows = quoteRows.filter(r => r.狀態 === '有效');
   if (!activeRows.length) return json({ error: '此報價已失效或不存在' }, 404);
 
-  // 產品ID -> 所屬的那組（含檔名/成本/建議售價），從 QUOTE_APPSHEET_GROUPS 的「全部產品ID」
+  // 產品ID -> 所屬的那組（含檔名/建議售價），從 QUOTE_APPSHEET_GROUPS 的「全部產品ID」
   // 展開——不是只用代表產品ID，因為報價表裡實際存的可能是同組裡任何一個包裝款式的ID
   // （見 build-quote-data.mjs「全部產品ID」欄位說明）。
   const groupByProductId = {};
@@ -6960,7 +6968,7 @@ async function handleQuotePublic(request, env, ctx, path) {
     const g = groupByProductId[r.產品ID];
     const key = g?.檔名 || null;
     const p = key ? QUOTE_PRODUCTS[key] : null;
-    const actualCost = computeActualCost_(g?.成本 ?? null, r.搭贈);
+    const actualCost = computeActualCost_(r.報價單價, r.搭贈);
     const suggestedPrice = (g?.建議售價 ?? null) ?? p?.['建議售價'] ?? null;
     return {
       產品ID: r.產品ID, 檔名: key,
