@@ -255,7 +255,7 @@
       else if (action === 'gen-briefing') genBriefing();
       else if (action === 'gen-ai-summary') genAiSummary(t);
       else if (action === 'quote-copy-link') copyQuoteLink(t);
-      else if (action === 'quote-revoke') revokeQuote(t, t.dataset.id);
+      else if (action === 'quote-revoke') revokeQuote(t, t.dataset.id, t.dataset.token);
       else if (action === 'timeline-filter') setTimelineFilter(t.dataset.filter);
       else if (action === 'toggle-timeline-detail') {
         const full = t.nextElementSibling;
@@ -691,7 +691,7 @@
       </div>
       <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">
         <button class="sr-btn-sm" data-action="quote-copy-link" data-link="${escapeHtml(link || '')}" ${link ? '' : 'disabled title="尚無連結"'}>複製連結</button>
-        <button class="sr-btn-sm" data-action="quote-revoke" data-id="${escapeHtml(q.報價單號)}" ${revoked ? 'disabled' : ''}>撤回</button>
+        <button class="sr-btn-sm" data-action="quote-revoke" data-id="${escapeHtml(q.報價單號)}" data-token="${escapeHtml(q.token || '')}" ${revoked ? 'disabled' : ''}>撤回</button>
       </div>
     </div>`;
   }
@@ -721,7 +721,10 @@
       toast('複製失敗：' + e.message, true);
     }
   }
-  async function revokeQuote(btn, quoteNo) {
+  // 2026-12-14：Worker /api/quote/revoke 改成優先吃 token（更精準，同單號理論上共用同一個
+  // 連結token，但 token 才是後端實際拿去找列的 key）；沒有 token 時（理論上 by-store 現在一定會
+  // 附，保留這條只是防呆）還是退回報價單號，不讓撤回整個失效。
+  async function revokeQuote(btn, quoteNo, token) {
     if (!confirm(`確定撤回報價 ${quoteNo}？撤回後對方開啟連結會顯示已失效。`)) return;
     await withBusy(btn, '撤回中…', async () => {
       if (QUOTE_USE_MOCK) {
@@ -729,7 +732,7 @@
         await loadQuotes(currentId);
         return;
       }
-      await post('/api/quote/revoke', { 報價單號: quoteNo });
+      await post('/api/quote/revoke', token ? { token } : { 報價單號: quoteNo });
       toast('已撤回');
       await loadQuotes(currentId);
     });
