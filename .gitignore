@@ -14,3 +14,6 @@ desktop.ini
 
 # 部署前後快照（含店家資料），只是本機核對用，不是原始碼
 tools/snapshots/
+
+# 含成本與批發價的對照表：Worker 打包仍需本機檔案，但不可進公開 repo
+quote-appsheet-map-data.js
