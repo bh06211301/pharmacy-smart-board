@@ -86,14 +86,6 @@ const MANUAL_NAME_OVERRIDES_ = {
 //    價格取 AppSheet），但沒有產品詳細頁可連（前端點了不跳頁，沒有成分/研究/競品資料）。
 const NO_JSON_PRODUCT_NAMES_ = ['強力褐藻醣膠'];
 
-// 3. 組內批發單價不一致，使用者說要用哪個值（不要用 mode 自動選的）：
-//    key＝正規化產品名稱::規格，跟 buildMap() 的 groupsByKey 用同一個 key 格式。
-const MANUAL_PRICE_OVERRIDES_ = {
-  // 富美樂B錠(富維康B-50) 100/粒：AppSheet 6A/6C 目前寫 450 是舊值（使用者會自己改成400），
-  // 6B 寫 400；mode 會選到450（2票）但使用者說400才對，直接鎖定，不要再列出來給他確認。
-  [normalizeName('富美樂B錠(富維康B-50)') + '::100/粒']: { 批發單價: 400 },
-};
-
 // 最常見值（mode）；都不一樣就回傳 null 並讓呼叫端記錄「不一致」
 function mode(nums) {
   const valid = nums.filter(n => typeof n === 'number' && !isNaN(n));
@@ -154,17 +146,10 @@ function buildMap(appsheetProducts, jsonProducts) {
   for (const { isExtra, jsonKey, variants } of resolvedGroupsByKey.values()) {
     const sample = variants[0];
 
-    // 人工鎖定批發單價：找這組裡任何一個變體自己的「正規化名稱::規格」是不是被鎖定過
-    // （鎖定表還是用原始AppSheet名稱key，跟合併後用什麼key分組無關，分開判斷）。
-    const priceOverride = variants.map(v => MANUAL_PRICE_OVERRIDES_[normalizeName(v.產品名稱) + '::' + v.規格]).find(Boolean);
-    const price = priceOverride?.批發單價 !== undefined
-      ? { value: priceOverride.批發單價, consistent: true }
-      : mode(variants.map(v => v.批發單價));
+    const price = mode(variants.map(v => v.批發單價));
     const sell = mode(variants.map(v => v.建議售價));
     const cost = mode(variants.map(v => v.成本));
-    // 代表產品ID：批發單價最常見值（或人工鎖定值）所屬的第一個變體；人工鎖定時找不到剛好等於
-    // 該值的變體也沒關係，退回 sample——代表產品ID只是「寫入報價表時用哪一筆的ID」，批發單價
-    // 本身已經是鎖定值，不受代表ID選到誰影響。
+    // 代表產品ID：批發單價最常見值所屬的第一個變體，找不到就退回 sample。
     const representative = variants.find(v => v.批發單價 === price.value) || sample;
 
     groups.push({
