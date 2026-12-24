@@ -40,7 +40,7 @@ import {
 } from './funnel-undo-logic.js';
 import { runFunnelCreateCustomer_ } from './funnel-create-customer-logic.js';
 import { runFieldCreateCustomer_ } from './field-create-customer-logic.js';
-import { buildDepartureBrief_, buildArrivalBrief_, parsePosition_, DEMO_BRIEF_INPUT_, extractNextReminder_ } from './departure-brief-logic.js';
+import { buildDepartureBrief_, buildArrivalBrief_, parsePosition_, parseMaxKm_, DEMO_BRIEF_INPUT_, extractNextReminder_ } from './departure-brief-logic.js';
 // 報價系統分批3（2026-12-12，見 ../quote-system/CLAUDE.md、SPEC.md、TASKS-batch3.md 對話A）：
 // 產品資料跟 AppSheet 產品ID 對照表都是建置腳本（build-quote-data.mjs）產出的靜態 JS，不是
 // runtime 讀檔——Worker 執行環境沒有檔案系統。改了 quote-system/data/products/*.json 或
@@ -356,7 +356,8 @@ async function routeRequest_(request, env, ctx, path) {
       }
 
       // ★ 到站播報（2026-12-24）：iPhone 捷徑在 CarPlay 斷開時呼叫，純讀取、不寫 KV。
-      // ?lat=&lng= 挑最近的待去站；沒帶就退回行程順序的下一站。沒行程／都跑完回空內容（捷徑靜默結束）。
+      // ?lat=&lng= 挑最近的待去站；沒帶就退回行程順序的下一站。沒行程／都跑完／最近的站超過
+      // ?maxKm=（預設 1 公里）都回空內容（捷徑靜默結束）。
       // 跟出發清單一樣是受保護路由（X-Access-Key），不在白名單。
       if (path === '/api/arrival-brief' && request.method === 'GET') {
         return await handleArrivalBrief(request, env, ctx);
@@ -3605,7 +3606,8 @@ async function handleArrivalBrief(request, env, ctx) {
   ]);
   const stores = {};
   (customers.pharmacies || []).forEach(p => { stores[p.id] = p; });
-  const brief = buildArrivalBrief_({ date, ...input, position, stores, distanceKm: haversineKm_ });
+  const maxKm = parseMaxKm_(url.searchParams.get('maxKm'));
+  const brief = buildArrivalBrief_({ date, ...input, position, stores, distanceKm: haversineKm_, maxKm });
   return briefResponse_(url, brief, { cachedAt: cacheMetaCachedAt_(cacheMeta) });
 }
 

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DATE, call, makeEnv, baseSheets, basePlan, planRow, departureSnapshot } from './brief-endpoint-harness.mjs';
-import { parsePosition_, storeCoord_, stripAmounts_ } from '../departure-brief-logic.js';
+import { buildArrivalBrief_, parseMaxKm_, parsePosition_, storeCoord_, stripAmounts_ } from '../departure-brief-logic.js';
 
 let n = 0;
 const test = async (name, fn) => { await fn(); n++; console.log('✓ ' + name); };
@@ -58,11 +58,43 @@ await test('校正座標優先於概算座標', async () => {
 });
 
 await test('最近的店已完成／跳過／今天已有拜訪紀錄：改挑次近；已到仍會挑', async () => {
-  assert.equal((await arrive(baseSheets({ plan: basePlan(['待去', '完成']) }), near(121.525))).storeId, 'T3');
-  assert.equal((await arrive(baseSheets({ plan: basePlan(['待去', '跳過']) }), near(121.525))).storeId, 'T3');
+  assert.equal((await arrive(baseSheets({ plan: basePlan(['待去', '完成']) }), near(121.525) + '&maxKm=5')).storeId, 'T3');
+  assert.equal((await arrive(baseSheets({ plan: basePlan(['待去', '跳過']) }), near(121.525) + '&maxKm=5')).storeId, 'T3');
   const visited = baseSheets({ visits: [{ 店名: '乙健保藥局', 拜訪日期: 'Date(2026,11,9)', 拜訪內容: 'x' }] });
-  assert.equal((await arrive(visited, near(121.525))).storeId, 'T3');
+  assert.equal((await arrive(visited, near(121.525) + '&maxKm=5')).storeId, 'T3');
   assert.equal((await arrive(baseSheets({ plan: basePlan(['待去', '已到']) }), near(121.525))).storeId, 'T2');
+});
+
+await test('距離上限：剛好等於仍播、超過就跟沒行程一樣回空（純函式，精準邊界）', () => {
+  const at = (km, maxKm) => buildArrivalBrief_({
+    date: DATE, rows: [{ storeId: 'A', name: '甲藥局', status: '待去' }], stores: { A: { lat: 25, lng: 121 } },
+    position: { lat: 25, lng: 121 }, distanceKm: () => km, maxKm,
+  });
+  assert.equal(at(0.99).text, '甲藥局。');
+  assert.equal(at(1).text, '甲藥局。');
+  assert.deepEqual(at(1.0001), { date: DATE, demo: false, empty: true, storeId: '', name: '', pickedBy: '', distanceKm: null, text: '' });
+  assert.equal(at(1.0001, 1.5).empty, false);
+  assert.equal(at(0.5, 0.3).empty, true);
+  for (const bad of [null, '', 'abc', '0', '-2']) assert.equal(parseMaxKm_(bad), 1, String(bad));
+  assert.equal(parseMaxKm_('0.5'), 0.5);
+});
+
+await test('距離上限：端點預設 1 公里、maxKm 自訂、缺定位／沒座標不受影響', async () => {
+  // 甲在 121.50，往西 0.009 度約 0.91 公里、0.011 度約 1.11 公里
+  assert.equal((await arrive(baseSheets(), near(121.491))).storeId, 'T1');
+  assert.equal((await arrive(baseSheets(), near(121.489))).empty, true);
+  const text = await call(makeEnv(baseSheets()), `/api/arrival-brief?date=${DATE}&format=text${near(121.489)}`);
+  assert.deepEqual([text.status, text.text], [200, '']);
+  assert.equal((await arrive(baseSheets(), near(121.489) + '&maxKm=2')).storeId, 'T1');
+  assert.equal((await arrive(baseSheets(), near(121.491) + '&maxKm=0.5')).empty, true);
+  assert.equal((await arrive(baseSheets(), '&maxKm=0.1')).pickedBy, 'order');
+  const noCoord = baseSheets({ plan: basePlan(['完成', '完成', '完成', '完成', '待去']) });
+  assert.equal((await arrive(noCoord, near(121.5) + '&maxKm=0.1')).storeId, 'T5');
+});
+
+await test('人在沒座標的店（戊）：別家都在 1 公里外就安靜，1 公里內有別家仍會念成別家', async () => {
+  assert.equal((await arrive(baseSheets(), near(121.6))).empty, true);
+  assert.equal((await arrive(baseSheets(), near(121.565))).storeId, 'T4');
 });
 
 await test('缺 lat/lng 或格式不對：退回行程順序第一個待去站，並說明不確定位置', async () => {

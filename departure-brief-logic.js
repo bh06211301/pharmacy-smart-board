@@ -329,10 +329,19 @@ export function renderBringText_(stops, total, folderColors) {
 //   position     { lat, lng } 或 null（沒定位）
 //   stores       { [storeId]: 客戶表那一列（greeting、confirmedLat/Lng、lat/lng）}
 //   distanceKm   (a, b) => 公里（worker.js 傳 haversineKm_ 進來）
+//   maxKm        距離上限：最近的待去站比這還遠就回空內容（加油、吃飯、回家時斷開 CarPlay 不誤播）。
+//                只管「有定位也有座標」的情況；退回行程順序的那條路不受影響
 //   followups    可帶 score（越大越急），待追蹤太多時先念急的
 // 輸出：{ date, empty, storeId, name, pickedBy:'nearest'|'order'|'', distanceKm, text }
 // ============================================================
 export const ARRIVAL_MAX_REMINDS_ = 2;
+export const ARRIVAL_MAX_KM_ = 1;
+
+// 沒帶、不是數字、或不是正數都用預設值
+export function parseMaxKm_(raw) {
+  const n = parseFloat(raw);
+  return Number.isFinite(n) && n > 0 ? n : ARRIVAL_MAX_KM_;
+}
 
 // 網址參數 → 座標。空字串不能當 0（Number('') 是 0），超出範圍或 0,0（定位失敗常見值）都當沒定位。
 export function parsePosition_(latRaw, lngRaw) {
@@ -383,11 +392,13 @@ export function arrivalSpeech_(stop, greeting) {
   return stopSpeech_({ ...s, name: s.name + (call ? '，藥師稱呼' + call : ''), nextReminder: first, followups: rest }, 0, { withOrdinal: false });
 }
 
-export function buildArrivalBrief_({ date, rows, followups, rules, demo, deliveryCounts, nextReminders, position, stores, distanceKm }) {
+export function buildArrivalBrief_({ date, rows, followups, rules, demo, deliveryCounts, nextReminders, position, stores, distanceKm, maxKm = ARRIVAL_MAX_KM_ }) {
   const byUrgency = [...(followups || [])].sort((a, b) => (b.score || 0) - (a.score || 0));
   const stops = pendingStops_({ rows: Array.isArray(rows) ? rows : [], followups: byUrgency, rules, deliveryCounts, nextReminders });
-  if (!stops.length) return { date, demo: !!demo, empty: true, storeId: '', name: '', pickedBy: '', distanceKm: null, text: '' };
+  const silent = { date, demo: !!demo, empty: true, storeId: '', name: '', pickedBy: '', distanceKm: null, text: '' };
+  if (!stops.length) return silent;
   const { stop, pickedBy, km } = pickArrivalStop_(stops, { position, stores, distanceKm });
+  if (pickedBy === 'nearest' && km > maxKm) return silent;
   const store = stores && stores[stop.storeId];
   const text = (demo ? '這是測試資料。\n' : '')
     + (pickedBy === 'order' ? '沒辦法確認你在哪一家，先講下一站，' : '')
