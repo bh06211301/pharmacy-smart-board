@@ -103,10 +103,9 @@ export function extractNextReminder_(content) {
   return m ? m[1].trim() : '';
 }
 
-export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo, deliveryCounts, nextReminders, folderColors }) {
-  const m = BRIEF_MODES_.includes(mode) ? mode : 'all';
-  const all = Array.isArray(rows) ? rows : [];
-  const pending = all.filter(r => DONE_STATUSES_.indexOf(r.status || '待去') < 0);
+// 今日行程列 → 還沒做完的站（出發清單跟到站播報共用同一套整理規則）
+function pendingStops_({ rows, followups, rules, deliveryCounts, nextReminders }) {
+  const pending = rows.filter(r => DONE_STATUSES_.indexOf(r.status || '待去') < 0);
 
   const followupsByStore = {};
   (followups || []).forEach(f => {
@@ -114,7 +113,7 @@ export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo,
     (followupsByStore[f.storeId] = followupsByStore[f.storeId] || []).push(f);
   });
 
-  const stops = pending.map((r, i) => {
+  return pending.map((r, i) => {
     const types = r.types || [];
     const purposes = (r.purposes || []).filter(Boolean);
     const autoTask = String(r.autoTask || '').trim();
@@ -141,6 +140,15 @@ export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo,
       ruleBlocked: !!(rule && rule.status === '擋住'),
     };
   });
+}
+
+export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo, deliveryCounts, nextReminders, folderColors }) {
+  const m = BRIEF_MODES_.includes(mode) ? mode : 'all';
+  const all = Array.isArray(rows) ? rows : [];
+  // 2026-12-24 使用者：沒排行程的日子（假日）不要播報 → 回空內容，捷徑看到空的就靜默結束。
+  // empty 只在這種情況才帶，有行程時的輸出跟以前完全一樣。
+  if (!all.length) return { date, mode: m, demo: !!demo, empty: true, total: 0, remaining: 0, stops: [], text: '' };
+  const stops = pendingStops_({ rows: all, followups, rules, deliveryCounts, nextReminders });
 
   const rawText = m === 'next' ? renderNextText_(stops, all.length, folderColors)
     : m === 'bring' ? renderBringText_(stops, all.length, folderColors)
@@ -150,7 +158,6 @@ export function buildDepartureBrief_({ date, rows, followups, rules, mode, demo,
 }
 
 function emptyText_(stops, total) {
-  if (!total) return '今天還沒有排今日清單。';
   if (!stops.length) return `今天${countZh_(total) || total}個站都跑完了，收工！`;
   return null;
 }
@@ -312,4 +319,81 @@ export function renderBringText_(stops, total, folderColors) {
   out.push(items.length ? endSentence_('出門前確認一下，要帶' + joinZh_(items)) : '今天不用特別帶東西。');
   out.push(endSentence_(`第一站是${stops[0].name}`));
   return out.join('\n');
+}
+
+// ============================================================
+// 到站播報（2026-12-24）：iPhone 捷徑在 CarPlay 斷開時呼叫 GET /api/arrival-brief，念「現在這一家」
+// 的店家資訊。跟出發清單共用 pendingStops_／stopSpeech_／remindItems_，只多了「挑哪一家」跟「藥師稱呼」。
+//
+// 額外輸入：
+//   position     { lat, lng } 或 null（沒定位）
+//   stores       { [storeId]: 客戶表那一列（greeting、confirmedLat/Lng、lat/lng）}
+//   distanceKm   (a, b) => 公里（worker.js 傳 haversineKm_ 進來）
+//   followups    可帶 score（越大越急），待追蹤太多時先念急的
+// 輸出：{ date, empty, storeId, name, pickedBy:'nearest'|'order'|'', distanceKm, text }
+// ============================================================
+export const ARRIVAL_MAX_REMINDS_ = 2;
+
+// 網址參數 → 座標。空字串不能當 0（Number('') 是 0），超出範圍或 0,0（定位失敗常見值）都當沒定位。
+export function parsePosition_(latRaw, lngRaw) {
+  const num = v => (String(v ?? '').trim() === '' ? NaN : Number(v));
+  const lat = num(latRaw), lng = num(lngRaw);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return null;
+  return { lat, lng };
+}
+
+// 現場校正過的座標優先，沒有才用建檔的概算值。兩個欄位要成對，不混用。
+export function storeCoord_(store) {
+  const pair = (lat, lng) => (Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null);
+  return store ? pair(store.confirmedLat, store.confirmedLng) || pair(store.lat, store.lng) : null;
+}
+
+// 到站時旁邊可能就是藥師，任何一段文字裡的金額都不念（「$3,200」「3,200元」）
+export function stripAmounts_(text) {
+  return String(text || '')
+    .replace(/(?:NT)?[$＄]\s*\d[\d,]*(?:\.\d+)?\s*[萬千]?\s*元?/gi, '')
+    .replace(/\d[\d,]*(?:\.\d+)?\s*[萬千]?\s*(?:元|塊錢)/g, '')
+    .replace(/\s+(?=[、，。；]|$)/g, '');
+}
+
+function pickArrivalStop_(stops, { position, stores, distanceKm }) {
+  if (position) {
+    const near = stops
+      .map(stop => ({ stop, coord: storeCoord_(stores && stores[stop.storeId]) }))
+      .filter(x => x.coord)
+      .map(x => ({ stop: x.stop, km: distanceKm(position, x.coord) }))
+      .sort((a, b) => a.km - b.km)[0];
+    if (near) return { stop: near.stop, pickedBy: 'nearest', km: near.km };
+  }
+  return { stop: stops.find(s => s.status === '待去') || stops[0], pickedBy: 'order', km: null };
+}
+
+export function arrivalSpeech_(stop, greeting) {
+  const s = {
+    ...stop,
+    autoTask: stripAmounts_(stop.autoTask),
+    purposeNote: stripAmounts_(stop.purposeNote),
+    ruleNotes: stop.ruleNotes.map(stripAmounts_).filter(Boolean),
+    nextReminder: stripAmounts_(stop.nextReminder),
+    followups: stop.followups.map(stripAmounts_).filter(Boolean),
+  };
+  const [first = '', ...rest] = remindItems_(s).slice(0, ARRIVAL_MAX_REMINDS_);
+  const call = String(greeting || '').split(/\r?\n/)[0].trim();
+  return stopSpeech_({ ...s, name: s.name + (call ? '，藥師稱呼' + call : ''), nextReminder: first, followups: rest }, 0, { withOrdinal: false });
+}
+
+export function buildArrivalBrief_({ date, rows, followups, rules, demo, deliveryCounts, nextReminders, position, stores, distanceKm }) {
+  const byUrgency = [...(followups || [])].sort((a, b) => (b.score || 0) - (a.score || 0));
+  const stops = pendingStops_({ rows: Array.isArray(rows) ? rows : [], followups: byUrgency, rules, deliveryCounts, nextReminders });
+  if (!stops.length) return { date, demo: !!demo, empty: true, storeId: '', name: '', pickedBy: '', distanceKm: null, text: '' };
+  const { stop, pickedBy, km } = pickArrivalStop_(stops, { position, stores, distanceKm });
+  const store = stores && stores[stop.storeId];
+  const text = (demo ? '這是測試資料。\n' : '')
+    + (pickedBy === 'order' ? '沒辦法確認你在哪一家，先講下一站，' : '')
+    + arrivalSpeech_(stop, store && store.greeting);
+  return {
+    date, demo: !!demo, empty: false, storeId: stop.storeId, name: stop.name, pickedBy,
+    distanceKm: km === null ? null : Math.round(km * 100) / 100, text,
+  };
 }
