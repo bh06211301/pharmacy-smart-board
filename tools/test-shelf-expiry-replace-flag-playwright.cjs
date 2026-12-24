@@ -137,7 +137,7 @@ async function main() {
     const pendingBtnTextAfterReload = await page.locator('[data-cancel-pending="P1"]').textContent();
     assertTrue('重新整理後，草稿還原的「已確認」項目仍帶「該換貨」提示', pendingBtnTextAfterReload.includes('該換貨'));
     const restoredReplaceFlag = await page.evaluate(() => {
-      const list = JSON.parse(localStorage.getItem(fv2PendingStorageKey_('S1', (new Date()).toISOString().slice(0, 10))) || '[]');
+      const list = JSON.parse(localStorage.getItem(fv2PendingStorageKey_('S1', todayStr_())) || '[]');
       const entry = list.find(e => e.productId === 'P1');
       return entry ? entry.replaceFlag : null;
     });

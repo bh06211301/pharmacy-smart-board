@@ -56,8 +56,12 @@ async function main() {
     });
     assertTrue('toast 顯示期間，該座標點擊會命中 toast 本身（預期如此，不是 bug）', duringShow === true);
 
-    // 等淡出（2600ms 後 opacity 變 0），確認同一位置點擊能穿透到底下元素
-    await page.waitForTimeout(2800);
+    // 等淡出真的結束，再確認同一位置點擊能穿透到底下元素。
+    // 2026-12-25 修：原本固定等 2800ms，剛好等於「2600ms 後開始淡出＋0.2s transition」，沒有餘裕，
+    // 常在動畫最後一格讀到 2e-8 這種還沒歸零的 opacity。改成等 opacity 到 0；5 秒內沒淡完就放行，
+    // 由下面的斷言判定失敗（不是略過）。
+    await page.waitForFunction(() => getComputedStyle(document.getElementById('fv2-toast')).opacity === '0',
+      null, { timeout: 5000 }).catch(() => {});
     const afterFade = await page.evaluate(() => {
       const el = document.getElementById('fv2-toast');
       const r = el.getBoundingClientRect();
