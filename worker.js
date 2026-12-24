@@ -40,7 +40,7 @@ import {
 } from './funnel-undo-logic.js';
 import { runFunnelCreateCustomer_ } from './funnel-create-customer-logic.js';
 import { runFieldCreateCustomer_ } from './field-create-customer-logic.js';
-import { buildDepartureBrief_, DEMO_BRIEF_INPUT_, extractNextReminder_ } from './departure-brief-logic.js';
+import { buildDepartureBrief_, buildArrivalBrief_, parsePosition_, parseMaxKm_, DEMO_BRIEF_INPUT_, extractNextReminder_ } from './departure-brief-logic.js';
 // 報價系統分批3（2026-12-12，見 ../quote-system/CLAUDE.md、SPEC.md、TASKS-batch3.md 對話A）：
 // 產品資料跟 AppSheet 產品ID 對照表都是建置腳本（build-quote-data.mjs）產出的靜態 JS，不是
 // runtime 讀檔——Worker 執行環境沒有檔案系統。改了 quote-system/data/products/*.json 或
@@ -353,6 +353,14 @@ async function routeRequest_(request, env, ctx, path) {
       // 受保護路由（X-Access-Key），不在白名單，捷徑的「取得 URL 內容」要加這個標頭。
       if (path === '/api/departure-brief' && request.method === 'GET') {
         return await handleDepartureBrief(request, env, ctx);
+      }
+
+      // ★ 到站播報（2026-12-24）：iPhone 捷徑在 CarPlay 斷開時呼叫，純讀取、不寫 KV。
+      // ?lat=&lng= 挑最近的待去站；沒帶就退回行程順序的下一站。沒行程／都跑完／最近的站超過
+      // ?maxKm=（預設 1 公里）都回空內容（捷徑靜默結束）。
+      // 跟出發清單一樣是受保護路由（X-Access-Key），不在白名單。
+      if (path === '/api/arrival-brief' && request.method === 'GET') {
+        return await handleArrivalBrief(request, env, ctx);
       }
 
       // ★ field-v2 階段1：外勤模式單站狀態更新（只改一列，不是整天覆蓋）
@@ -3553,6 +3561,13 @@ function normalizeStoreNameForBrief_(s) {
   return String(s || '').replace(/[\r\n　\s]+/g, '').trim();
 }
 
+function briefResponse_(url, brief, extra) {
+  if (url.searchParams.get('format') === 'text') {
+    return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
+  }
+  return json({ ok: true, ...brief, ...extra });
+}
+
 async function handleDepartureBrief(request, env, ctx) {
   const url = new URL(request.url);
   const date = url.searchParams.get('date') || todayIsoTaipei_();
@@ -3563,13 +3578,57 @@ async function handleDepartureBrief(request, env, ctx) {
   // 捷徑在正式環境測試文字/語音稿時用，不會也不可能命中真的今日行程。
   if (url.searchParams.get('demo') === '1') {
     const brief = buildDepartureBrief_({ date, ...DEMO_BRIEF_INPUT_, mode, demo: true, folderColors: PLANNER_CONFIG.folderColors });
-    if (url.searchParams.get('format') === 'text') {
-      return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
-    }
-    return json({ ok: true, ...brief });
+    return briefResponse_(url, brief);
   }
 
   const cacheMeta = { oldest: Infinity };
+  const input = await loadBriefInput_(date, env, ctx, cacheMeta);
+  const brief = buildDepartureBrief_({ date, ...input, mode, folderColors: PLANNER_CONFIG.folderColors });
+  return briefResponse_(url, brief, { cachedAt: cacheMetaCachedAt_(cacheMeta) });
+}
+
+// 到站播報（2026-12-24）。邏輯在 departure-brief-logic.js 的 buildArrivalBrief_，這裡只讀資料。
+async function handleArrivalBrief(request, env, ctx) {
+  const url = new URL(request.url);
+  const date = url.searchParams.get('date') || todayIsoTaipei_();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'date 格式要 YYYY-MM-DD' }, 400);
+  const position = parsePosition_(url.searchParams.get('lat'), url.searchParams.get('lng'));
+  if (url.searchParams.get('demo') === '1') {
+    return briefResponse_(url, buildArrivalBrief_({ date, ...DEMO_BRIEF_INPUT_, demo: true, position, stores: {}, distanceKm: haversineKm_ }));
+  }
+
+  const roEnv = readOnlyCacheEnv_(env);
+  const cacheMeta = { oldest: Infinity };
+  const [input, customers] = await Promise.all([
+    loadBriefInput_(date, roEnv, ctx, cacheMeta),
+    // 客戶表讀不到不該整段不念：當作沒有座標與稱呼，退回行程順序
+    handleGetPharmacies(null, roEnv, ctx, cacheMeta).then(r => r.json()).catch(() => ({ pharmacies: [] })),
+  ]);
+  const stores = {};
+  (customers.pharmacies || []).forEach(p => { stores[p.id] = p; });
+  const maxKm = parseMaxKm_(url.searchParams.get('maxKm'));
+  const brief = buildArrivalBrief_({ date, ...input, position, stores, distanceKm: haversineKm_, maxKm });
+  return briefResponse_(url, brief, { cachedAt: cacheMetaCachedAt_(cacheMeta) });
+}
+
+// 完全不寫 KV 的 env：SWR 快取新鮮（4 分鐘內）就用，過期當作沒有、直接即時抓一次。
+// 不能只把 put 拿掉——那樣過期的快取會一直回舊資料，沒有人更新它。
+function readOnlyCacheEnv_(env) {
+  if (!env.TODOS_KV) return env;
+  return {
+    ...env,
+    TODOS_KV: {
+      get: async (key, type) => {
+        const cached = await env.TODOS_KV.get(key, type);
+        return cached && Date.now() - cached.cachedAt < SWR_STALE_MS ? cached : null;
+      },
+      put: async () => {},
+    },
+  };
+}
+
+// 出發清單／到站播報共用：讀今日行程、待追蹤、店家規則、訂單主檔、拜訪紀錄，整理成純函式要的輸入。
+async function loadBriefInput_(date, env, ctx, cacheMeta) {
   const [planRows, followupRows, ruleRows, orderData, visitSheet] = await Promise.all([
     fetchTodayPlanRows_(env, ctx, cacheMeta),
     env.SHEET_PLANNER ? fetchGvizRows(env.SHEET_PLANNER, '待追蹤', env, ctx, cacheMeta) : Promise.resolve([]),
@@ -3592,10 +3651,11 @@ async function handleDepartureBrief(request, env, ctx) {
     .filter(r => r.date === date && r.status !== '移除')
     .sort((a, b) => (parseInt(a.seq) || 0) - (parseInt(b.seq) || 0));
   const storeIds = new Set(rows.map(r => r.storeId).filter(Boolean));
+  const planDate = new Date(date);
   const followups = followupRows
     .filter(f => storeIds.has(f.get('店家代號')) && (f.get('狀態') || '未完成') === '未完成')
-    .map(f => ({ storeId: f.get('店家代號'), item: f.get('事項') || '', deadlineType: f.get('期限類型') || '', deadline: f.get('期限') || '' }));
-  const planDate = new Date(date);
+    .map(f => ({ storeId: f.get('店家代號'), item: f.get('事項') || '', deadlineType: f.get('期限類型') || '', deadline: f.get('期限') || '',
+      score: scoreFollowups([f], f.get('店家代號'), planDate).score })); // 單筆急迫度，到站播報挑前 1～2 項用
   const rules = {};
   storeIds.forEach(id => {
     const r = evalRuleStatus(ruleRows, id, planDate);
@@ -3633,11 +3693,7 @@ async function handleDepartureBrief(request, env, ctx) {
   // 2026-12-09：今天已經有拜訪紀錄、但今日行程狀態還是「待去」的店（例如用舊 app 記錄、或沒按完成），
   // 出發清單一律當作已完成，避免一直被當成「還沒出發」重唸全天。只影響這支唸稿，不回寫今日行程。
   rows.forEach(r => { if ((r.status || '待去') === '待去' && r.storeId && visitedToday.has(r.storeId)) r.status = '完成'; });
-  const brief = buildDepartureBrief_({ date, rows, followups, rules, mode, deliveryCounts, nextReminders, folderColors: PLANNER_CONFIG.folderColors });
-  if (url.searchParams.get('format') === 'text') {
-    return new Response(brief.text, { headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
-  }
-  return json({ ok: true, ...brief, cachedAt: cacheMetaCachedAt_(cacheMeta) });
+  return { rows, followups, rules, deliveryCounts, nextReminders };
 }
 
 // POST 轉送 GAS 的 saveTodayPlan action（token 由 Worker 代填，前端永遠不會看到密鑰）。

@@ -18,9 +18,11 @@ assert.equal(extractNextReminder_('聊了新品\n下次要記得：帶試用包'
 assert.equal(taskSpeech_({ autoTask: '對帳 5 張 $10,260' }), '對帳五張');
 assert.equal(taskSpeech_({ autoTask: '送貨 $3,200', isDelivery: true, deliveryCount: 2 }), '送兩筆貨');
 
-// 空清單／全部完成
+// 空清單（2026-12-24 起回空內容，假日不播報）／全部完成
 for (const mode of ['all', 'next', 'bring']) {
-  assert.equal(b([], { mode }).text, '今天還沒有排今日清單。');
+  assert.equal(b([], { mode }).text, '');
+  assert.equal(b([], { mode }).empty, true);
+  assert.ok(!('empty' in b([row({ name: 'A' })], { mode })), '有行程時不多帶 empty 欄位');
   assert.equal(b([row({ name: 'A', status: '完成' })], { mode }).text, '今天一個站都跑完了，收工！');
 }
 
