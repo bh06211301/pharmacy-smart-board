@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>截圖叫貨草稿</title>
+<link rel="stylesheet" href="design-tokens.css">
+<style>
+  * { box-sizing: border-box; }
+  body { overflow-x: hidden; font-family: var(--sr-font); background: var(--sr-bg-subtle); margin: 0; padding-bottom: 96px; }
+
+  .page-header { display: flex; align-items: center; justify-content: space-between; gap: var(--sr-space-4); padding: var(--sr-space-4) var(--sr-space-6); border-bottom: 1px solid var(--sr-line); background: var(--sr-bg); position: sticky; top: 0; z-index: 10; }
+  .page-header-left { display: flex; flex-direction: column; }
+  .page-header-title { font-size: var(--sr-text-lg); font-weight: var(--sr-weight-bold); }
+  .page-header-time { font-size: var(--sr-text-xs); color: var(--sr-ink-3); }
+  .status-pill { font-size: var(--sr-text-xs); padding: 2px 10px; border-radius: var(--sr-radius-pill); background: var(--sr-bg-subtle); color: var(--sr-ink-2); border: 1px solid var(--sr-line); white-space: nowrap; }
+
+  .page-body { padding: var(--sr-space-6); max-width: 640px; margin: 0 auto; }
+
+  .card { background: var(--sr-bg); border: 1px solid var(--sr-line); border-radius: var(--sr-radius-md); padding: var(--sr-space-5); margin-bottom: var(--sr-space-5); }
+  .card-title { font-size: var(--sr-text-sm); color: var(--sr-ink-3); margin-bottom: var(--sr-space-3); }
+  .store-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sr-space-3); }
+  .store-name { font-size: var(--sr-text-xl); font-weight: var(--sr-weight-bold); }
+  .store-name.pending { color: var(--sr-danger); }
+  .store-sub { font-size: var(--sr-text-xs); color: var(--sr-ink-3); margin-top: 2px; }
+  .sr-btn-sm { height: 44px; padding: 0 var(--sr-space-4); border-radius: var(--sr-radius-md); font-size: var(--sr-text-xs); font-weight: var(--sr-weight-bold); cursor: pointer; font-family: var(--sr-font); background: var(--sr-bg); border: 1px solid var(--sr-ink); color: var(--sr-ink); white-space: nowrap; }
+
+  .ship-radios { display: flex; gap: var(--sr-space-4); flex-wrap: wrap; margin-bottom: var(--sr-space-4); }
+  .ship-radios label { display: flex; align-items: center; gap: 6px; font-size: var(--sr-text-sm); min-height: 44px; }
+  .ship-radios input { width: 20px; height: 20px; }
+  .field-row { display: flex; align-items: center; gap: var(--sr-space-3); margin-bottom: var(--sr-space-3); }
+  .field-row label { font-size: var(--sr-text-sm); color: var(--sr-ink-2); min-width: 90px; }
+  .field-row input[type="text"] { flex: 1; height: 44px; border: 1px solid var(--sr-line); border-radius: var(--sr-radius-md); padding: 0 var(--sr-space-4); font-size: var(--sr-text-sm); font-family: var(--sr-font); }
+  .checkbox-row { display: flex; align-items: center; gap: 8px; font-size: var(--sr-text-sm); min-height: 44px; }
+  .checkbox-row input { width: 20px; height: 20px; }
+
+  details.preview-details summary { cursor: pointer; font-size: var(--sr-text-sm); color: var(--sr-primary); padding: var(--sr-space-3) 0; min-height: 44px; display: flex; align-items: center; }
+  .preview-img { width: 100%; border-radius: var(--sr-radius-md); border: 1px solid var(--sr-line); margin-top: var(--sr-space-3); display: block; }
+
+  .item-line { display: flex; align-items: center; gap: var(--sr-space-3); padding: var(--sr-space-3) 0; border-bottom: 1px solid var(--sr-line-row); cursor: pointer; min-height: 44px; }
+  .item-line:last-child { border-bottom: none; }
+  .item-line-name { flex: 1; font-size: var(--sr-text-base); }
+  .item-line-note { font-size: var(--sr-text-2xs); color: var(--sr-ink-3); display: block; }
+  .item-line-sub { font-size: var(--sr-text-sm); color: var(--sr-ink-2); white-space: nowrap; }
+  .note-badge { font-size: var(--sr-text-2xs); padding: 1px 6px; border-radius: 4px; }
+  .note-badge.high-qty { background: var(--sr-billing-tint); color: var(--sr-billing-soft); }
+  .note-badge.first { color: var(--sr-primary); background: none; }
+  .note-badge.normal { color: var(--sr-ink-3); background: none; }
+
+  .item-card { border: 1px solid var(--sr-line); border-radius: var(--sr-radius-md); padding: var(--sr-space-4); margin-bottom: var(--sr-space-3); }
+  .item-card.unresolved { border-color: var(--sr-danger); background: var(--sr-danger-tint); }
+  .item-card.high-qty { border-color: var(--sr-billing-soft); }
+  .item-card-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: var(--sr-space-3); }
+  .item-card-name { font-size: var(--sr-text-base); font-weight: var(--sr-weight-bold); }
+  .item-card-name.unresolved { color: var(--sr-danger); }
+  .item-del { background: none; border: none; color: var(--sr-ink-3); cursor: pointer; font-size: 20px; padding: var(--sr-space-2); }
+  .item-del:hover { color: var(--sr-danger); }
+  .qty-stepper { display: flex; align-items: center; gap: var(--sr-space-2); }
+  .qty-stepper button { width: 36px; height: 36px; border-radius: var(--sr-radius-md); border: 1px solid var(--sr-line); background: var(--sr-bg); font-size: 18px; cursor: pointer; }
+  .qty-stepper input { width: 50px; height: 36px; text-align: center; border: 1px solid var(--sr-line); border-radius: var(--sr-radius-md); font-size: var(--sr-text-sm); font-family: var(--sr-font); }
+  .item-card-row { display: flex; align-items: center; gap: var(--sr-space-4); margin-top: var(--sr-space-3); flex-wrap: wrap; }
+  .item-card-row label { font-size: var(--sr-text-xs); color: var(--sr-ink-3); }
+  .item-card-row input[type="number"] { width: 90px; height: 36px; border: 1px solid var(--sr-line); border-radius: var(--sr-radius-md); padding: 0 var(--sr-space-3); font-size: var(--sr-text-sm); font-family: var(--sr-font); }
+  .freq-btns { display: flex; gap: var(--sr-space-2); flex-wrap: wrap; margin-top: var(--sr-space-3); }
+  .freq-btn { height: 36px; padding: 0 var(--sr-space-3); border-radius: var(--sr-radius-pill); font-size: var(--sr-text-xs); background: var(--sr-bg); border: 1px solid var(--sr-line); cursor: pointer; font-family: var(--sr-font); }
+  .remember-row { display: flex; align-items: center; gap: 6px; margin-top: var(--sr-space-3); font-size: var(--sr-text-xs); color: var(--sr-ink-2); }
+
+  .btn-add-item { width: 100%; height: 44px; border-radius: var(--sr-radius-md); background: var(--sr-bg); border: 1px dashed var(--sr-line-dashed); color: var(--sr-ink-2); font-weight: var(--sr-weight-bold); font-size: var(--sr-text-sm); cursor: pointer; font-family: var(--sr-font); margin-top: var(--sr-space-3); }
+
+  .empty-hint { font-size: var(--sr-text-sm); color: var(--sr-ink-3); border: 1px dashed var(--sr-line-dashed); border-radius: var(--sr-radius-md); padding: var(--sr-space-6); text-align: center; }
+
+  .footer-bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--sr-bg); border-top: 1px solid var(--sr-line); padding: var(--sr-space-4) var(--sr-space-6); z-index: 20; }
+  .footer-total { display: flex; justify-content: space-between; align-items: center; font-size: var(--sr-text-base); font-weight: var(--sr-weight-bold); margin-bottom: var(--sr-space-3); }
+  .footer-total .pending { color: var(--sr-danger); font-weight: var(--sr-weight-regular); font-size: var(--sr-text-xs); }
+  .btn-save { width: 100%; height: 48px; border-radius: var(--sr-radius-md); background: var(--sr-ink); border: none; color: var(--sr-on-dark); font-weight: var(--sr-weight-bold); font-size: var(--sr-text-sm); cursor: pointer; font-family: var(--sr-font); }
+  .btn-save:disabled { background: var(--sr-bg-muted); color: var(--sr-ink-3); cursor: not-allowed; }
+
+  /* 全螢幕產品選擇（仿 quote-system/web/index.html 的 renderProductScreen） */
+  .picker-overlay { position: fixed; inset: 0; background: var(--sr-bg); z-index: 50; display: flex; flex-direction: column; }
+  .picker-overlay[hidden] { display: none; }
+  .picker-header { display: flex; align-items: center; gap: var(--sr-space-3); padding: var(--sr-space-4) var(--sr-space-5); border-bottom: 1px solid var(--sr-line); }
+  .picker-search { flex: 1; height: 44px; border: 1px solid var(--sr-line); border-radius: var(--sr-radius-md); padding: 0 var(--sr-space-4); font-size: var(--sr-text-sm); font-family: var(--sr-font); }
+  .picker-close { background: none; border: none; font-size: 22px; cursor: pointer; color: var(--sr-ink-2); width: 44px; height: 44px; }
+  .picker-list { flex: 1; overflow-y: auto; padding: var(--sr-space-3) var(--sr-space-5); }
+  .picker-item { display: flex; justify-content: space-between; align-items: center; padding: var(--sr-space-4) 0; border-bottom: 1px solid var(--sr-line-row); cursor: pointer; min-height: 44px; }
+  .picker-item-name { font-size: var(--sr-text-sm); }
+  .picker-item-price { font-size: var(--sr-text-xs); color: var(--sr-ink-3); }
+
+  .toast { position: fixed; bottom: 100px; left: 50%; transform: translateX(-50%); background: var(--sr-ink); color: var(--sr-on-dark); padding: 10px 20px; border-radius: var(--sr-radius-pill); font-size: var(--sr-text-sm); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 100; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="page-header">
+  <div class="page-header-left">
+    <span class="page-header-title" id="header-title">叫貨草稿</span>
+    <span class="page-header-time" id="header-time"></span>
+  </div>
+  <span class="status-pill" id="status-pill">—</span>
+</div>
+
+<div class="page-body" id="page-body">
+  <div class="empty-hint" id="loading-hint">讀取草稿中…</div>
+</div>
+
+<div class="picker-overlay" id="picker-overlay" hidden>
+  <div class="picker-header">
+    <input class="picker-search" id="picker-search" placeholder="搜尋品名…">
+    <button class="picker-close" id="picker-close">✕</button>
+  </div>
+  <div class="picker-list" id="picker-list"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="access-key-client.js"></script>
+<script>
+const WORKER = 'https://still-meadow-0efd.bh06211301.workers.dev';
+const LINE_BOT_BASIC_ID = '@540awxmf';
+const SHIPPING_METHODS = ['業務親送', '郵局寄送', '新竹貨運'];
+// 2026-12-16：網址帶的是長 token（猜不到），不是顯示用的4碼短編號——兩者是分開的識別碼
+// （見 worker.js 的 generateUniqueDraftIdentifiers_／getOrderDraft_，KV 兩個都能查到同一張草稿）。
+const urlToken = new URLSearchParams(location.search).get('id');
+
+let draft = null;
+let storeFrequentProducts = [];
+let allProducts = null;
+let pharmacies = null;
+let pendingLearn = []; // 存檔才一起送出的「記住對照」清單
+let expandedIdx = new Set(); // 目前展開編輯的一般品項 index
+const priceWarnItems = new WeakSet(); // 「改選」後單價沒能更新的品項（只存在前端，不會送進存檔內容）
+const swapOrigByIdx = new Map(); // 「改選」前的原產品 { item, mid, name, price }，以品項 idx 為鍵
+const aliasReviewItems = new WeakSet(); // 勾了「加入通用對照（待審）」的品項（只存在前端，存檔時送 aliasReviews）
+const learnOptOut = new WeakSet(); // 2026-12-19：取消勾選「記住這家店的說法」的品項（預設勾選，存檔時其餘人工選定的都送 learnAliases）
+let learnedAliases = null; // 「這家店學過的說法」：null＝還沒載入
+let learnedOpen = false;   // 摺疊區是否展開（render 重畫後維持）
+
+// 改選候選：後端給的 aliasCandidates（最多 3 個，依這家店叫貨習慣排序）優先，舊草稿只有單一 componentCandidateId
+function candidateList(it) {
+  if (Array.isArray(it.aliasCandidates) && it.aliasCandidates.length) return it.aliasCandidates.slice(0, 3);
+  return it.componentCandidateId ? [{ id: it.componentCandidateId, name: it.componentCandidateName }] : [];
+}
+// 人工選定：手動搜尋／點選產品，或按「改選」換成別的產品（swapOrigByIdx 有記錄原本是什麼）
+function isUserChosen(it) {
+  if (it.compareNote === '手動選定') return true;
+  return [...swapOrigByIdx.values()].some(sv => sv.item === it && sv.mid !== it.matchedProductId);
+}
+function candidateButtonsHtml(it, idx) {
+  return candidateList(it).map(c => `<button class="candidate-swap-btn" data-role="candidate-swap" data-idx="${idx}" data-candidate-id="${escapeHtml(c.id)}" data-candidate-name="${escapeHtml(c.name)}">${it.matchedProductId === c.id ? '改回原本' : `改選 ${escapeHtml(c.name)}`}</button>`).join('');
+}
+function rememberRowHtml(it) {
+  return `<label class="remember-row"><input type="checkbox" data-role="remember" ${learnOptOut.has(it) ? '' : 'checked'}> 記住這家店的說法「${escapeHtml(it.matchKey || it.raw || '')}」＝選的產品</label>`;
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+function buildOaMessageUrl(id) {
+  return `https://line.me/R/oaMessage/${LINE_BOT_BASIC_ID}/?${encodeURIComponent('已修改 #' + id)}`;
+}
+
+function flatItems() {
+  // 畫面上把所有拜訪的品項攤平成一張清單一起編輯（截圖通常只對應一次叫貨），存檔時再依
+  // 原本 visit 結構寫回去，不改變底層資料形狀。
+  const out = [];
+  (draft.visits || []).forEach((v, vi) => (v.items || []).forEach((it, ii) => out.push({ vi, ii, it })));
+  return out;
+}
+
+function unresolvedCount() {
+  return flatItems().filter(x => !x.it.matchedProductId).length;
+}
+
+function calcTotal() {
+  return flatItems().reduce((s, { it }) => s + (it.matchedProductId ? (it.qty ?? 1) * (it.unitPrice ?? 0) : 0), 0);
+}
+
+function formatMoney(n) {
+  if (n === null || n === undefined || n === '' || isNaN(Number(n))) return '—';
+  return '$' + Math.round(Number(n)).toLocaleString('en-US');
+}
+
+async function loadDraft() {
+  if (!urlToken) {
+    document.getElementById('loading-hint').textContent = '網址缺少草稿 ID';
+    return;
+  }
+  try {
+    const res = await fetch(`${WORKER}/api/order-draft/${urlToken}`);
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '讀取失敗');
+    draft = data.draft;
+    storeFrequentProducts = data.storeFrequentProducts || [];
+    render();
+  } catch (e) {
+    document.getElementById('loading-hint').textContent = `❌ ${e.message}`;
+  }
+}
+
+function render() {
+  document.getElementById('header-title').textContent = `叫貨草稿 #${draft.draftId}`;
+  document.getElementById('header-time').textContent = draft.createdAt ? new Date(draft.createdAt).toLocaleString('zh-TW', { hour12: false }) : '';
+  document.getElementById('status-pill').textContent = draft.status || '待確認';
+
+  const items = flatItems();
+  const storeLabel = draft.store ? escapeHtml(draft.store.name) : '⚠️ 店家待確認';
+  const storeSub = (draft.store ? `代號 ${escapeHtml(draft.store.id)}　LINE名稱：${escapeHtml(draft.lineDisplayName || '（無）')}` : `LINE名稱：${escapeHtml(draft.lineDisplayName || '（無）')}`)
+    + (draft.store && draft.storeInferred ? `<br><span class="note-badge high-qty">由 LINE 名稱推定為 ${escapeHtml(draft.store.name)}，請確認</span>` : '');
+
+  document.getElementById('page-body').innerHTML = `
+    <div class="card">
+      <div class="card-title">店家</div>
+      <div class="store-row">
+        <div>
+          <div class="store-name ${draft.store ? '' : 'pending'}">${storeLabel}</div>
+          <div class="store-sub">${storeSub}</div>
+        </div>
+        <button class="sr-btn-sm" id="change-store-btn">更換</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">拜訪日期</div>
+      ${(draft.visits || []).map((v, vi) => `
+        <div class="field-row">
+          <label>第 ${vi + 1} 筆 ${escapeHtml(v.timeRange || '')}${v.dateLabel ? `（截圖：${escapeHtml(v.dateLabel)}）` : ''}</label>
+          <input type="date" data-role="visit-date" data-vi="${vi}" value="${escapeHtml(v.date || '')}">
+          ${v.date ? '' : '<span class="note-badge high-qty">日期待確認</span>'}
+        </div>`).join('') || '<div class="empty-hint">沒有拜訪群組</div>'}
+    </div>
+
+    <div class="card">
+      <div class="card-title">出貨</div>
+      <div class="ship-radios">
+        ${SHIPPING_METHODS.map(m => `<label><input type="radio" name="shipping" value="${m}" ${draft.shippingMethod === m ? 'checked' : ''}> ${m}</label>`).join('')}
+      </div>
+      <div class="field-row">
+        <label>預計送達</label>
+        <input type="text" id="delivery-input" placeholder="可空白" value="${escapeHtml(draft.estimatedDelivery || '')}">
+      </div>
+      <label class="checkbox-row"><input type="checkbox" id="show-price-checkbox" ${draft.showUnitPrice !== false ? 'checked' : ''}> 給客人的圖顯示單價和金額</label>
+    </div>
+
+    <details class="preview-details">
+      <summary>預覽給客人的圖</summary>
+      ${draft.customerPngUrl
+        ? `<img class="preview-img" src="${escapeHtml(draft.customerPngUrl)}">`
+        : '<div class="empty-hint">按【正確】才會產生這張圖</div>'}
+    </details>
+
+    <div class="card" style="margin-top:var(--sr-space-5);">
+      <div class="card-title">品項</div>
+      <div id="item-list">${items.map((x, idx) => itemHtml(x, idx)).join('') || '<div class="empty-hint">沒有品項</div>'}</div>
+      <button class="btn-add-item" id="add-item-btn">＋ 新增品項</button>
+    </div>
+    ${draft.store ? learnedAliasesCardHtml() : ''}
+  `;
+
+  renderFooter();
+
+  document.getElementById('change-store-btn').onclick = openStorePicker;
+  document.getElementById('add-item-btn').onclick = () => openProductPicker(null);
+  document.getElementById('delivery-input').onchange = e => { draft.estimatedDelivery = e.target.value; };
+  // 手動改拜訪日期：清空就回到 null（日期待確認），不會被預設成今天
+  document.querySelectorAll('[data-role="visit-date"]').forEach(inp => {
+    inp.onchange = e => { draft.visits[+inp.dataset.vi].date = e.target.value || null; render(); };
+  });
+  document.getElementById('show-price-checkbox').onchange = e => { draft.showUnitPrice = e.target.checked; };
+  [...document.querySelectorAll('input[name="shipping"]')].forEach(r => { r.onchange = e => { draft.shippingMethod = e.target.value; }; });
+
+  wireItemEvents(items);
+  wireLearnedAliases();
+}
+
+function ensureFooter() {
+  let bar = document.getElementById('footer-bar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.className = 'footer-bar';
+    bar.id = 'footer-bar';
+    document.body.appendChild(bar);
+  }
+  return bar;
+}
+
+function renderFooter() {
+  const pending = unresolvedCount();
+  const bar = ensureFooter();
+  bar.innerHTML = `
+    <div class="footer-total">
+      <span>合計：${formatMoney(calcTotal())}</span>
+      ${pending ? `<span class="pending">待選 ${pending} 項</span>` : ''}
+    </div>
+    <button class="btn-save" id="save-btn" ${pending ? 'disabled' : ''}>儲存並回到 LINE 確認</button>
+  `;
+  document.getElementById('save-btn').onclick = saveAndReturnToLine;
+}
+
+function noteBadgeHtml(it) {
+  const warn = priceWarnItems.has(it) ? `<span class="note-badge high-qty">單價未更新，請手動確認</span>` : '';
+  if (!it.compareNote) return warn;
+  const flag = it.compareFlag || 'normal';
+  return `<span class="note-badge ${flag}">${escapeHtml(it.compareNote)}</span>${warn}`;
+}
+
+function itemHtml({ it }, idx) {
+  const unresolved = !it.matchedProductId;
+  if (unresolved) return unresolvedItemCardHtml(it, idx);
+  if (expandedIdx.has(idx) || it.compareFlag === 'high-qty') return resolvedItemCardHtml(it, idx);
+  const qty = it.qty ?? 1, unitPrice = it.unitPrice ?? 0;
+  return `
+    <div class="item-line" data-idx="${idx}" data-role="collapse-toggle">
+      <div class="item-line-name">${escapeHtml(it.matchedProductName)}<span class="item-line-note">${noteBadgeHtml(it)}</span></div>
+      <div class="item-line-sub">${qty} × ${unitPrice ? formatMoney(unitPrice) : '—'} = ${(qty * unitPrice) ? formatMoney(qty * unitPrice) : '—'}</div>
+      ${candidateButtonsHtml(it, idx)}
+    </div>`;
+}
+
+function resolvedItemCardHtml(it, idx) {
+  const qty = it.qty ?? 1, unitPrice = it.unitPrice ?? 0;
+  return `
+    <div class="item-card ${it.compareFlag === 'high-qty' ? 'high-qty' : ''}" data-idx="${idx}">
+      <div class="item-card-head">
+        <div>
+          <div class="item-card-name">${escapeHtml(it.matchedProductName)}</div>
+          ${noteBadgeHtml(it)}
+        </div>
+        ${candidateButtonsHtml(it, idx)}
+        <button class="item-del" data-role="del">🗑</button>
+      </div>
+      <div class="item-card-row">
+        <div class="qty-stepper">
+          <button data-role="qty-dec">−</button>
+          <input type="number" data-role="qty" value="${qty}">
+          <button data-role="qty-inc">＋</button>
+        </div>
+        <label>單價 <input type="number" data-role="price" value="${unitPrice}"></label>
+        <span>小計 ${formatMoney(qty * unitPrice)}</span>
+      </div>
+      ${isUserChosen(it) ? rememberRowHtml(it) : ''}
+      ${isUserChosen(it) ? `<label class="remember-row"><input type="checkbox" data-role="alias-review" ${aliasReviewItems.has(it) ? 'checked' : ''}> 加入通用對照（待審）</label>` : ''}
+    </div>`;
+}
+
+function unresolvedItemCardHtml(it, idx) {
+  const freqBtns = storeFrequentProducts.map(p =>
+    `<button class="freq-btn" data-role="freq-pick" data-pid="${escapeHtml(p.productId)}" data-pname="${escapeHtml(p.productName)}">${escapeHtml(p.productName)}</button>`
+  ).join('');
+  return `
+    <div class="item-card unresolved" data-idx="${idx}">
+      <div class="item-card-head">
+        <div class="item-card-name unresolved">⚠️ ${escapeHtml(it.raw || '')}</div>
+        <button class="item-del" data-role="del">🗑</button>
+      </div>
+      <button class="sr-btn-sm" data-role="search-product">搜尋產品…</button>
+
+      ${candidateButtonsHtml(it, idx)}
+      ${freqBtns ? `<div class="freq-btns"><span style="font-size:12px;color:var(--sr-ink-3);width:100%;">這家店叫過：</span>${freqBtns}</div>` : ''}
+      ${rememberRowHtml(it)}
+    </div>`;
+}
+
+function wireItemEvents(items) {
+  items.forEach((x, idx) => {
+    const el = document.querySelector(`[data-idx="${idx}"]`);
+    if (!el) return;
+
+    // Swap button — shared for both collapse-toggle (collapsed) and expanded cards
+    el.querySelectorAll('[data-role="candidate-swap"]').forEach(swapBtn => {
+      swapBtn.onclick = async (e) => {
+        e.stopPropagation();
+        const it = x.it;
+        const candId = swapBtn.dataset.candidateId, candName = swapBtn.dataset.candidateName;
+        if (!candId) return;
+        if (it.matchedProductId === candId) {
+          // 切回原預設產品：從 swapOrigByIdx 還原（不能存在 DOM 上，render() 重畫就不見了）
+          const saved = swapOrigByIdx.get(idx);
+          if (saved && saved.item === it) {
+            it.matchedProductId = saved.mid;
+            it.matchedProductName = saved.name;
+            it.unitPrice = saved.price;
+          }
+          swapOrigByIdx.delete(idx);
+          priceWarnItems.delete(it);
+        } else {
+          // 記錄當前為原預設，切換成候選（item 參照一起存，品項被刪除導致 idx 錯位時不會還原到別的品項）
+          const prevSwap = swapOrigByIdx.get(idx);
+          if (!(prevSwap && prevSwap.item === it)) swapOrigByIdx.set(idx, { item: it, mid: it.matchedProductId, name: it.matchedProductName, price: it.unitPrice });
+          // allProducts 平常要開過「搜尋產品」才會載入，這裡沒有就先載入；載入失敗或查不到批發單價時
+          // 保留原單價並標示，不讓單價靜默變成 0
+          let candidatePrice = 0;
+          try {
+            const list = await ensureProducts();
+            const candidate = (list || []).find(p => p.id === candId);
+            candidatePrice = candidate ? (parseFloat(candidate.wholesalePrice || candidate.批發單價) || 0) : 0;
+          } catch (err) {
+            candidatePrice = 0;
+          }
+          it.matchedProductId = candId;
+          it.matchedProductName = candName;
+          if (candidatePrice > 0) {
+            it.unitPrice = candidatePrice;
+            priceWarnItems.delete(it);
+          } else {
+            priceWarnItems.add(it);
+            showToast('單價未更新，請手動確認');
+          }
+        }
+        render();
+      };
+    });
+
+    if (el.dataset.role === 'collapse-toggle') {
+      el.onclick = () => { expandedIdx.add(idx); render(); };
+      return;
+    }
+    el.querySelector('[data-role="del"]').onclick = () => { draft.visits[x.vi].items.splice(x.ii, 1); render(); };
+    const qtyInput = el.querySelector('[data-role="qty"]');
+    const priceInput = el.querySelector('[data-role="price"]');
+    if (qtyInput) {
+      qtyInput.onchange = e => { x.it.qty = parseFloat(e.target.value) || 0; render(); };
+      el.querySelector('[data-role="qty-dec"]').onclick = () => { x.it.qty = Math.max(0, (x.it.qty ?? 1) - 1); render(); };
+      el.querySelector('[data-role="qty-inc"]').onclick = () => { x.it.qty = (x.it.qty ?? 1) + 1; render(); };
+    }
+    if (priceInput) priceInput.onchange = e => { x.it.unitPrice = parseFloat(e.target.value) || 0; priceWarnItems.delete(x.it); render(); };
+    const rememberBox = el.querySelector('[data-role="remember"]');
+    if (rememberBox) rememberBox.onchange = e => { if (e.target.checked) learnOptOut.delete(x.it); else learnOptOut.add(x.it); };
+    const aliasReviewBox = el.querySelector('[data-role="alias-review"]');
+    if (aliasReviewBox) aliasReviewBox.onchange = e => { if (e.target.checked) aliasReviewItems.add(x.it); else aliasReviewItems.delete(x.it); };
+    const searchBtn = el.querySelector('[data-role="search-product"]');
+    if (searchBtn) searchBtn.onclick = () => openProductPicker(x);
+    el.querySelectorAll('[data-role="freq-pick"]').forEach(btn => {
+      btn.onclick = () => applyProductToItem(x, { productId: btn.dataset.pid, productName: btn.dataset.pname, wholesalePrice: 0 });
+    });
+  });
+}
+
+function applyProductToItem(x, product) {
+  // 2026-12-19：要不要記住改由 learnOptOut 決定（勾選框預設勾），存檔時才組 learnAliases
+  x.it.matchedProductId = product.productId || product.產品ID || product.id;
+  x.it.matchedProductName = product.productName || product.品名 || product.name;
+  x.it.unitPrice = x.it.unitPrice || product.wholesalePrice || product.批發單價 || 0;
+  x.it.compareNote = '手動選定';
+  x.it.compareFlag = 'normal';
+  render();
+}
+
+async function ensurePharmacies() {
+  if (pharmacies) return pharmacies;
+  const res = await fetch(`${WORKER}/pharmacies`);
+  const data = await res.json();
+  pharmacies = data.pharmacies || data.result || [];
+  return pharmacies;
+}
+
+async function ensureProducts() {
+  if (allProducts) return allProducts;
+  const res = await fetch(`${WORKER}/api/quote/products`);
+  const data = await res.json();
+  allProducts = data.products || [];
+  return allProducts;
+}
+
+function openPicker(list, renderItem, onPick) {
+  const overlay = document.getElementById('picker-overlay');
+  const listEl = document.getElementById('picker-list');
+  const searchEl = document.getElementById('picker-search');
+  function draw(q) {
+    const ql = (q || '').trim().toLowerCase();
+    const filtered = ql ? list.filter(x => renderItem(x).searchText.toLowerCase().includes(ql)) : list;
+    listEl.innerHTML = filtered.slice(0, 200).map((x, i) => {
+      const r = renderItem(x);
+      return `<div class="picker-item" data-idx="${i}"><span class="picker-item-name">${escapeHtml(r.name)}</span><span class="picker-item-price">${escapeHtml(r.sub || '')}</span></div>`;
+    }).join('') || '<div class="empty-hint">沒有符合的結果</div>';
+    [...listEl.querySelectorAll('.picker-item')].forEach((el, i) => {
+      el.onclick = () => { overlay.hidden = true; onPick(filtered[i]); };
+    });
+  }
+  searchEl.value = '';
+  searchEl.oninput = () => draw(searchEl.value);
+  document.getElementById('picker-close').onclick = () => { overlay.hidden = true; };
+  overlay.hidden = false;
+  draw('');
+}
+
+async function openStorePicker() {
+  const list = await ensurePharmacies();
+  openPicker(list, p => ({ name: p.name || p.店名, sub: p.id || p.Customer_ID, searchText: `${p.name || p.店名} ${p.id || p.Customer_ID}` }), p => {
+    draft.store = { id: p.id || p.Customer_ID, name: p.name || p.店名 };
+    draft.storeInferred = null; // 手動選了店家，不再是「由 LINE 名稱推定」
+    render();
+    rematchAfterStoreChange();
+  });
+}
+
+// targetItem 有值＝填回那一列（紅框對不到的品項）；null＝新增一列。
+async function openProductPicker(targetItem) {
+  const list = await ensureProducts();
+  openPicker(list, p => ({ name: p.品名 || p.name, sub: p.顯示規格 || p.category || '', searchText: `${p.品名 || p.name} ${p.分類 || p.category || ''}` }), p => {
+    if (targetItem) {
+      applyProductToItem(targetItem, p);
+      return;
+    }
+    if (!draft.visits.length) draft.visits.push({ date: null, dateLabel: null, timeRange: '', store: draft.store, items: [] });
+    draft.visits[0].items.push({
+      raw: p.品名 || p.name,
+      matchedProductId: p.產品ID || p.id,
+      matchedProductName: p.品名 || p.name,
+      qty: 1,
+      unitPrice: p.批發單價 || p.wholesalePrice || 0,
+      confidence: 'high',
+      compareNote: '手動新增',
+      compareFlag: 'normal',
+    });
+    render();
+  });
+}
+// 2026-12-19：「這家店學過的說法」摺疊區：查看／刪除這家店記住的 說法→產品（後端只認長 token，店家取自草稿）
+function learnedAliasesCardHtml() {
+  let body;
+  if (learnedAliases === null) body = '<div class="empty-hint">展開後載入…</div>';
+  else if (!learnedAliases.length) body = '<div class="empty-hint">這家店還沒有學過的說法</div>';
+  else body = learnedAliases.map(a => `
+      <div class="field-row">
+        <span>${escapeHtml(a.raw)} → ${escapeHtml(a.productName || a.productId)}</span>
+        <button class="sr-btn-sm" data-role="learned-del" data-raw="${escapeHtml(a.raw)}">刪除</button>
+      </div>`).join('');
+  return `
+    <details class="preview-details" id="learned-aliases" ${learnedOpen ? 'open' : ''}>
+      <summary>這家店學過的說法${learnedAliases ? `（${learnedAliases.length}）` : ''}</summary>
+      ${body}
+    </details>`;
+}
+
+async function loadLearnedAliasesList() {
+  try {
+    const res = await fetch(`${WORKER}/api/order-draft/${urlToken}/learned-aliases`);
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '讀取失敗');
+    learnedAliases = data.aliases || [];
+  } catch (e) {
+    learnedAliases = [];
+    showToast(`❌ ${e.message}`);
+  }
+  render();
+}
+
+function wireLearnedAliases() {
+  const box = document.getElementById('learned-aliases');
+  if (!box) return;
+  box.ontoggle = () => {
+    learnedOpen = box.open;
+    if (box.open && learnedAliases === null) loadLearnedAliasesList();
+  };
+  box.querySelectorAll('[data-role="learned-del"]').forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        const res = await fetch(`${WORKER}/api/order-draft/${urlToken}/learned-aliases`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ raw: btn.dataset.raw }),
+        });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || '刪除失敗');
+        learnedAliases = (learnedAliases || []).filter(a => a.raw !== btn.dataset.raw);
+        showToast('已刪除');
+        render();
+      } catch (e) {
+        showToast(`❌ ${e.message}`);
+      }
+    };
+  });
+}
+
+// 2026-12-19：修改頁換店家後，請後端用新店家重新比對品項（手動選定的品項保留），頁面不離開
+async function rematchAfterStoreChange() {
+  showToast('換店家了，重新比對品項中…');
+  try {
+    const res = await fetch(`${WORKER}/api/order-draft/${urlToken}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ store: draft.store, storeInferred: null, visits: draft.visits, rematch: true }),
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '重新比對失敗');
+    draft = data.draft;
+    if (data.storeFrequentProducts) storeFrequentProducts = data.storeFrequentProducts;
+    swapOrigByIdx.clear();
+    expandedIdx = new Set();
+    learnedAliases = null; // 換了店家，學過的說法清單要重新載入（展開時才讀新店家的）
+    render();
+    showToast('已用新店家重新比對');
+  } catch (e) {
+    showToast(`❌ ${e.message}（品項維持原樣，請手動確認）`);
+  }
+}
+
+async function saveAndReturnToLine() {
+  try {
+    const res = await fetch(`${WORKER}/api/order-draft/${urlToken}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        store: draft.store,
+        storeInferred: draft.storeInferred || null,
+        visits: draft.visits,
+        shippingMethod: draft.shippingMethod,
+        estimatedDelivery: draft.estimatedDelivery,
+        showUnitPrice: draft.showUnitPrice,
+        learnAliases: pendingLearn.concat(flatItems().filter(x => x.it.matchedProductId && isUserChosen(x.it) && !learnOptOut.has(x.it))
+          .map(x => ({ raw: x.it.matchKey || x.it.raw, productId: x.it.matchedProductId, productName: x.it.matchedProductName }))),
+        aliasReviews: flatItems().filter(x => aliasReviewItems.has(x.it) && x.it.matchedProductId).map(x => ({ raw: x.it.raw, matchKey: x.it.matchKey || x.it.raw, productId: x.it.matchedProductId, productName: x.it.matchedProductName })),
+      }),
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '儲存失敗');
+    showToast('已儲存，回到 LINE 確認…');
+    setTimeout(() => { location.href = buildOaMessageUrl(draft.draftId); }, 600);
+  } catch (e) {
+    showToast(`❌ ${e.message}`);
+  }
+}
+
+loadDraft();
+</script>
+</body>
+</html>
