@@ -6691,7 +6691,7 @@ function parseBonus_(bonus) {
 // 實際成本＝進價×買量÷(買量＋贈量)，四捨五入到元（SPEC.md §2）。「進價」＝這張報價單的
 // 報價單價（業務實際報給這家店的價格），不是 AppSheet 的「成本」或「批發單價」欄——2026-12-14
 // 使用者發現的bug：原本錯用了 AppSheet「成本」欄，導致毛利算出來的數字跟報價單價完全無關
-// （6B算出650，其實是900-250，250正是AppSheet成本欄，不是用報價單價400算的）。
+// （扣到的是 AppSheet「成本」欄，不是這張報價單的報價單價）。
 function computeActualCost_(quotedPrice, bonus) {
   if (quotedPrice === '' || quotedPrice === null || quotedPrice === undefined || isNaN(Number(quotedPrice))) return null;
   const { buy, give } = parseBonus_(bonus);
