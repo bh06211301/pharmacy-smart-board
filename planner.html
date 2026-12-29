@@ -939,6 +939,7 @@ function setFilterMode(mode) {
   if (mode === 'region' && !selectedRegionKey) return; // 沒選區時這顆膠囊不存在，防禦性擋一下
   filterMode = mode;
   renderRecommend();
+  requestMapFit_();
   if (viewMode === 'map') renderMap();
 }
 
@@ -1101,6 +1102,7 @@ function pickRegion(key) {
     if (filterMode === 'region') filterMode = 'all';
     renderRegionOverview();
     renderRecommend();
+    requestMapFit_();
     if (viewMode === 'map') renderMap();
     savePlanState();
     toast('已取消選區');
@@ -1111,6 +1113,7 @@ function pickRegion(key) {
   recomputeRegionSuggestions_();
   renderRegionOverview();
   renderRecommend();
+  requestMapFit_();
   if (viewMode === 'map') renderMap();
   savePlanState();
   toast(`已選 ${key}：建議 ${regionSuggestedIds.size} 家，在②勾選要去的店才會真正加入今日清單`);
@@ -1536,6 +1539,7 @@ async function loadPlan() {
     // 切到本週再回來，這些全部會遺失）。這支內部會呼叫 renderRecommend() 讓②勾選狀態畫出來。
     await restoreTodayPlanState_(plan);
     renderShipToday(); // restoreTodayPlanState_ 跑完才有完整 todayList，重畫一次排除「已加入今天」的店
+    requestMapFit_();
     if (viewMode === 'map') renderMap();
   } catch (e) {
     document.getElementById('recommend-root').innerHTML =
@@ -1554,6 +1558,11 @@ async function loadPlan() {
 let viewMode = 'list';
 
 let srMap = null, srMapInfoWindow = null, srMapMarkers = [], srMapCircles = [], srMapPolyline = null;
+// 2026-12-29：地圖只有在「第一次畫、切到地圖檢視、載入計畫、算完路線、換篩選」這幾個時機才重新框住所有標記
+// （fitBounds）；加入／移除／勾選行程造成的重畫要維持使用者目前的中心與縮放，不要縮小。
+// 旗標在真的 fit 過一次（有標記可框）才會清掉，所以資料晚到時第一次有標記的重畫仍會 fit。
+let srMapNeedsFit = true;
+function requestMapFit_() { srMapNeedsFit = true; }
 
 function applyViewModeUI() {
   document.getElementById('view-toggle-list').classList.toggle('active', viewMode === 'list');
@@ -1567,7 +1576,7 @@ function setViewMode(mode) {
   if (mode === viewMode) return;
   viewMode = mode; // 只存在記憶體裡，不寫 localStorage——重新整理頁面要回到清單，見上面宣告處註解
   applyViewModeUI();
-  if (mode === 'map') renderMap();
+  if (mode === 'map') { requestMapFit_(); renderMap(); }
 }
 
 // 4.4 顏色分級門檻，跟 worker.js PLANNER_CONFIG.ratioColorThresholds 同一組數字——前端沒有 import
@@ -2823,6 +2832,7 @@ async function recalcManualOrderTimes_() {
       seq: i + 1, arrival: row.arrival, locateMethod: row.locateMethod,
     }));
     renderMapRoutePanel();
+    requestMapFit_();
     if (viewMode === 'map') renderMap();
     if (warnEl && warnings.length) {
       warnEl.innerHTML = `<div class="route-warning-banner">${warnings.map(w => escapeHtml(w)).join('<br>')}</div>`;
@@ -3255,7 +3265,7 @@ async function renderMap() {
     }
   }
 
-  if (anyBounds) srMap.fitBounds(bounds, 60);
+  if (anyBounds && srMapNeedsFit) { srMap.fitBounds(bounds, 60); srMapNeedsFit = false; }
   renderMapRoutePanel();
 }
 
@@ -3496,6 +3506,7 @@ async function calcRoute() {
       seq: i + 1, arrival: row.arrival, locateMethod: row.locateMethod,
     }));
     renderMapRoutePanel();
+    requestMapFit_();
     if (viewMode === 'map') renderMap();
 
     if (warnEl && warnings.length) {
