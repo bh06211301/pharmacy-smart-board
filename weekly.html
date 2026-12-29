@@ -33,9 +33,11 @@
     margin-top: var(--sr-space-4);
   }
 
-  .week-body { display: flex; }
+  /* 2026-12-29：左邊日期區維持自己的高度（不被右邊側欄拉長），右邊側欄受視窗高度限制並自己捲動。
+     align-items: flex-start 讓兩邊各自照內容高度，不再互相 stretch。 */
+  .week-body { display: flex; align-items: flex-start; }
   @media (max-width: 1100px) { .week-body { flex-direction: column; } }
-  .week-grid { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(7, 1fr); gap: var(--sr-space-4); padding: var(--sr-space-7) var(--sr-space-8); }
+  .week-grid { flex: 1; min-width: 0; align-content: start; display: grid; grid-template-columns: repeat(7, 1fr); gap: var(--sr-space-4); padding: var(--sr-space-7) var(--sr-space-8); }
   @media (max-width: 1100px) { .week-grid { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); } }
 
   .day-cell {
@@ -86,8 +88,16 @@
 
   .day-plan-link { margin-top: auto; font-size: var(--sr-text-xs); text-decoration: underline; color: var(--sr-primary); background: none; border: none; cursor: pointer; padding: 0; text-align: left; font-family: var(--sr-font); }
 
-  .sidebar { width: 340px; flex-shrink: 0; border-left: 1px solid var(--sr-line); background: var(--sr-bg-subtle); padding: var(--sr-space-7); }
-  @media (max-width: 1100px) { .sidebar { width: 100%; border-left: none; border-top: 1px solid var(--sr-line); } }
+  .sidebar {
+    width: 340px; flex-shrink: 0; border-left: 1px solid var(--sr-line); background: var(--sr-bg-subtle); padding: var(--sr-space-7);
+    /* 桌面版：貼在視窗頂端，高度不超過視窗，內容太長就在側欄裡自己捲動（頁面本身不用跟著捲）。 */
+    position: sticky; top: 0; max-height: 100vh; max-height: 100dvh; overflow-y: auto; overscroll-behavior: contain;
+  }
+  /* 窄版（上下堆疊）：側欄在日期區下面，不用 sticky；展開很長時限制高度並自己捲動，不把整頁拉長。 */
+  @media (max-width: 1100px) {
+    .week-body { align-items: stretch; }
+    .sidebar { width: 100%; border-left: none; border-top: 1px solid var(--sr-line); position: static; max-height: 70vh; max-height: 70dvh; }
+  }
   .sidebar-title { font-size: var(--sr-text-lg); font-weight: var(--sr-weight-bold); margin-bottom: var(--sr-space-5); }
   .sidebar-group-title { font-size: var(--sr-text-xs); color: var(--sr-ink-3); font-weight: var(--sr-weight-bold); margin: var(--sr-space-5) 0 var(--sr-space-3); }
   .sidebar-group-title.sidebar-group-toggle { cursor: pointer; display: flex; align-items: center; justify-content: space-between; user-select: none; }
