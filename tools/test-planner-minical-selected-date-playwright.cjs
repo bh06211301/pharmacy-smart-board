@@ -1,5 +1,5 @@
 // 2026-12-29：回歸測試——planner.html 小日曆：粗框要框「現在選的那天」（例如明天），今天只留小圓點；
-// ③欄標題選今天叫「今日清單」，選別天叫「N號清單」。Worker API 全部 mock，不連正式資料。
+// ③欄標題選今天叫「今日清單」，選別天叫「N號清單」；①欄同理；不是今天時相關位置套細紅框。Worker API 全部 mock，不連正式資料。
 // 執行：NODE_PATH="<npx 快取的 node_modules>" node tools/test-planner-minical-selected-date-playwright.cjs
 const { chromium } = require('playwright');
 const http = require('node:http');
@@ -73,8 +73,17 @@ const cellInfo = (page, ds) => page.evaluate((ds) => {
     assertTrue('選明天：明天那格沒有小圓點', sel && !sel.hasDot);
     const label = await r.page.$eval('#step3-label', el => el.textContent);
     assertTrue(`選明天：③標題是「${ds.day}號清單」`, label === `${ds.day}號清單`);
-    const step1 = await r.page.$eval('.col-body .step-label', el => el.textContent);
-    assertTrue('選明天：①標題不受影響', step1 === '今天一定要去');
+    const step1 = await r.page.$eval('#step1-label', el => el.textContent);
+    assertTrue(`選明天：①標題是「${ds.day}號一定要去」`, step1 === `${ds.day}號一定要去`);
+    const flagged = await r.page.evaluate(() => ['page-header-date', 'plan-date-input', 'step1-label', 'step3-label'].map(id => {
+      const el = document.getElementById(id); const cs = getComputedStyle(el);
+      return { id, cls: el.classList.contains('not-today-flag'), outline: cs.outlineStyle, w: cs.outlineWidth, color: cs.outlineColor };
+    }));
+    assertTrue('選明天：頁首日期、日期選擇框、①③標題都有紅框', flagged.every(f => f.cls && f.outline === 'solid' && f.w === '2px'));
+    assertTrue('選明天：紅框是紅色系（R 分量大於 G、B）', flagged.every(f => { const m = f.color.match(/\d+/g).map(Number); return m[0] > m[1] && m[0] > m[2]; }));
+    const selRed = await r.page.$eval('.mini-cal-cell.selected', el => ({ flag: el.classList.contains('not-today-flag'), c: getComputedStyle(el).borderTopColor }));
+    const rgb = selRed.c.match(/\d+/g).map(Number);
+    assertTrue('選明天：小日曆選中格的框是紅色', selRed.flag && rgb[0] > rgb[1] && rgb[0] > rgb[2]);
     await r.ctx.close();
   }
 
@@ -87,6 +96,10 @@ const cellInfo = (page, ds) => page.evaluate((ds) => {
     assertTrue('選今天：今天那格不重複畫小圓點', sel && !sel.hasDot);
     const label = await page.$eval('#step3-label', el => el.textContent);
     assertTrue('選今天：③標題是「今日清單」', label === '今日清單');
+    const step1t = await page.$eval('#step1-label', el => el.textContent);
+    assertTrue('選今天：①標題是「今天一定要去」', step1t === '今天一定要去');
+    const anyFlag = await page.evaluate(() => document.querySelectorAll('.not-today-flag').length);
+    assertTrue('選今天：畫面上沒有任何紅框', anyFlag === 0);
     await ctx.close();
   }
 
