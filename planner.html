@@ -179,6 +179,10 @@
   .mini-cal-cell.selected { border: 2px solid var(--sr-primary); background: var(--sr-primary-tint); font-weight: var(--sr-weight-bold); }
   .mini-cal-cell.selected.today::after { display: none; }
   .mini-cal-cell:hover { background: var(--sr-bg-selected); }
+  /* 2026-12-29：現在排的不是今天時，所有跟日期有關的地方（小日曆選中格、頁首日期、日期選擇框、
+     ①③欄標題）都套一圈細紅框（outline，不佔版面），一眼就知道改的不是今天。 */
+  .not-today-flag { outline: 2px solid var(--sr-danger); outline-offset: 2px; border-radius: 4px; }
+  .mini-cal-cell.selected.not-today-flag { outline: none; border-color: var(--sr-danger); }
 
   /* ---------- 錨點卡（DESIGN.md 2.7） ---------- */
   .anchor-card {
@@ -414,7 +418,7 @@
 <div class="columns" id="list-view">
   <div class="col col-1">
     <div class="col-body">
-      <div class="step-title"><span class="step-num">①</span><span class="step-label">今天一定要去</span></div>
+      <div class="step-title"><span class="step-num">①</span><span class="step-label" id="step1-label">今天一定要去</span></div>
       <div id="mini-cal-root" class="mini-cal"></div>
       <div id="anchors-root"><div class="empty-hint">還沒有錨點，先輸入今天一定要去的店</div></div>
       <div id="ship-today-root" class="suggest-block"></div>
@@ -1164,8 +1168,18 @@ function renderMiniCal() {
   }
   root.innerHTML = html;
   // ③欄標題：選的是今天就叫「今日清單」，選別天就叫「N號清單」（2026-12-29 使用者要求，排明天行程時不會誤以為在排今天）。
+  const isToday = selectedDs === todayDs;
+  const dayNum = parseInt(selectedDs.slice(8, 10), 10);
   const label = document.getElementById('step3-label');
-  if (label) label.textContent = selectedDs === todayDs ? '今日清單' : `${parseInt(selectedDs.slice(8, 10), 10)}號清單`;
+  if (label) label.textContent = isToday ? '今日清單' : `${dayNum}號清單`;
+  const label1 = document.getElementById('step1-label');
+  if (label1) label1.textContent = isToday ? '今天一定要去' : `${dayNum}號一定要去`;
+  // 不是今天：這幾個地方套細紅框；是今天就全部拿掉。
+  ['page-header-date', 'plan-date-input', 'step1-label', 'step3-label'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('not-today-flag', !isToday);
+  });
+  document.querySelectorAll('.mini-cal-cell.selected').forEach(el => el.classList.toggle('not-today-flag', !isToday));
 }
 function goToDate(ds) {
   const url = new URL(location.href);
