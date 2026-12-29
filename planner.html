@@ -171,8 +171,13 @@
     display: flex; align-items: center; justify-content: center; font-size: var(--sr-text-xs);
     cursor: pointer; border: 1px solid transparent;
   }
-  .mini-cal-cell.today { border: 2px solid var(--sr-primary); font-weight: var(--sr-weight-bold); }
-  .mini-cal-cell.selected { background: var(--sr-primary-tint); }
+  /* 2026-12-29：粗框框「現在選的那天」（通常是明天要排的行程），今天只留一個小圓點提示，
+     不再用粗框搶走注意力（原本粗框在今天，選明天時看不出選了哪天）。 */
+  .mini-cal-cell { position: relative; }
+  .mini-cal-cell.today { font-weight: var(--sr-weight-bold); }
+  .mini-cal-cell.today::after { content: ''; position: absolute; bottom: 4px; left: 50%; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--sr-primary); }
+  .mini-cal-cell.selected { border: 2px solid var(--sr-primary); background: var(--sr-primary-tint); font-weight: var(--sr-weight-bold); }
+  .mini-cal-cell.selected.today::after { display: none; }
   .mini-cal-cell:hover { background: var(--sr-bg-selected); }
 
   /* ---------- 錨點卡（DESIGN.md 2.7） ---------- */
@@ -435,7 +440,7 @@
   <div class="col col-3">
     <div class="col-body">
       <div class="step-title">
-        <span class="step-num">③</span><span class="step-label">今日清單</span>
+        <span class="step-num">③</span><span class="step-label" id="step3-label">今日清單</span>
         <span id="today-save-status" class="tl-save-status"></span>
       </div>
       <div id="today-list-summary" class="tl-summary"><div class="empty-hint">還沒有任何店家</div></div>
@@ -1158,6 +1163,9 @@ function renderMiniCal() {
     html += `<div class="${cls.join(' ')}" data-action="goto-date" data-date="${ds}">${d.getDate()}</div>`;
   }
   root.innerHTML = html;
+  // ③欄標題：選的是今天就叫「今日清單」，選別天就叫「N號清單」（2026-12-29 使用者要求，排明天行程時不會誤以為在排今天）。
+  const label = document.getElementById('step3-label');
+  if (label) label.textContent = selectedDs === todayDs ? '今日清單' : `${parseInt(selectedDs.slice(8, 10), 10)}號清單`;
 }
 function goToDate(ds) {
   const url = new URL(location.href);
