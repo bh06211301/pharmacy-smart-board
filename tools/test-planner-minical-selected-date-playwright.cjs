@@ -81,6 +81,19 @@ const cellInfo = (page, ds) => page.evaluate((ds) => {
     }));
     assertTrue('選明天：頁首日期、日期選擇框、①③標題都有紅框', flagged.every(f => f.cls && f.outline === 'solid' && f.w === '2px'));
     assertTrue('選明天：紅框是紅色系（R 分量大於 G、B）', flagged.every(f => { const m = f.color.match(/\d+/g).map(Number); return m[0] > m[1] && m[0] > m[2]; }));
+    const words = await r.page.evaluate(() => ({
+      region: document.getElementById('region-title-label').textContent,
+      confirm: document.getElementById('btn-confirm-route').textContent,
+      mapTitle: document.getElementById('map-route-title-label').textContent,
+      legend: document.getElementById('map-legend-planned-label').textContent,
+      placeholder: document.getElementById('manual-add-input').placeholder,
+      emptyHint: document.getElementById('anchors-root').textContent,
+    }));
+    assertTrue(`選明天：「可以跑的區」「確定行程」「路線」「圖例」都改成${ds.day}號`,
+      words.region === `${ds.day}號可以跑的區` && words.confirm === `確定${ds.day}號的行程`
+      && words.mapTitle === `${ds.day}號路線` && words.legend.startsWith(`已排進${ds.day}號`));
+    assertTrue('選明天：搜尋框提示與①欄空白提示也改成N號', words.placeholder.includes(`加入${ds.day}號`) && words.emptyHint.includes(`先輸入${ds.day}號一定要去的店`));
+    assertTrue('選明天：dayWord_／listWord_ 回傳N號', await r.page.evaluate(() => dayWord_() + '|' + listWord_()) === `${ds.day}號|${ds.day}號清單`);
     const selRed = await r.page.$eval('.mini-cal-cell.selected', el => ({ flag: el.classList.contains('not-today-flag'), c: getComputedStyle(el).borderTopColor }));
     const rgb = selRed.c.match(/\d+/g).map(Number);
     assertTrue('選明天：小日曆選中格的框是紅色', selRed.flag && rgb[0] > rgb[1] && rgb[0] > rgb[2]);
@@ -98,6 +111,8 @@ const cellInfo = (page, ds) => page.evaluate((ds) => {
     assertTrue('選今天：③標題是「今日清單」', label === '今日清單');
     const step1t = await page.$eval('#step1-label', el => el.textContent);
     assertTrue('選今天：①標題是「今天一定要去」', step1t === '今天一定要去');
+    const todayWords = await page.evaluate(() => ({ region: document.getElementById('region-title-label').textContent, confirm: document.getElementById('btn-confirm-route').textContent, w: dayWord_() + '|' + listWord_() }));
+    assertTrue('選今天：這些文字維持「今天」', todayWords.region === '今天可以跑的區' && todayWords.confirm === '確定今天的行程' && todayWords.w === '今天|今日清單');
     const anyFlag = await page.evaluate(() => document.querySelectorAll('.not-today-flag').length);
     assertTrue('選今天：畫面上沒有任何紅框', anyFlag === 0);
     await ctx.close();
