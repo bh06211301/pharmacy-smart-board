@@ -428,7 +428,7 @@
       </div>
       <!-- 2026-11-19 使用者要求：移到①下面，原本在①上面 -->
       <div class="region-overview">
-        <div class="region-overview-title">今天可以跑的區</div>
+        <div class="region-overview-title" id="region-title-label">今天可以跑的區</div>
         <div id="region-overview-root"><div class="empty-hint">載入中…</div></div>
       </div>
     </div>
@@ -472,11 +472,11 @@
 <div id="map-view">
   <div id="sr-map"></div>
   <div class="map-float-panel">
-    <div class="map-float-panel-title">今天路線</div>
+    <div class="map-float-panel-title" id="map-route-title-label">今天路線</div>
     <div id="map-route-root"><div class="empty-hint">在清單模式選好店家並按「計算路線」</div></div>
   </div>
   <div class="map-legend-panel" aria-label="地圖圖例">
-    <div class="map-legend-row"><span class="map-legend-dot" style="background:var(--sr-ink)"></span>已排進今天（錨點／補的站）</div>
+    <div class="map-legend-row"><span class="map-legend-dot" style="background:var(--sr-ink)"></span><span id="map-legend-planned-label">已排進今天（錨點／補的站）</span></div>
     <div class="map-legend-row"><span class="map-legend-dot" style="background:var(--sr-map-ratio-1)"></span>還早</div>
     <div class="map-legend-row"><span class="map-legend-dot" style="background:var(--sr-map-ratio-2)"></span>快到了</div>
     <div class="map-legend-row"><span class="map-legend-dot" style="background:var(--sr-map-ratio-3)"></span>該去了</div>
@@ -1056,7 +1056,7 @@ function regionConsignmentHtml_(key, items) {
         <div class="suggest-name">${escapeHtml(item.name)}</div>
         <div class="suggest-detail">${escapeHtml(cb.detail)}</div>
       </div>
-      <button class="btn-add-anchor" data-action="add-suggested-anchor" data-id="${escapeHtml(item.id)}">加入今天</button>
+      <button class="btn-add-anchor" data-action="add-suggested-anchor" data-id="${escapeHtml(item.id)}">加入${dayWord_()}</button>
     </div>`).join('') : '';
   return line + expandedHtml;
 }
@@ -1125,7 +1125,7 @@ function pickRegion(key) {
   requestMapFit_();
   if (viewMode === 'map') renderMap();
   savePlanState();
-  toast(`已選 ${key}：建議 ${regionSuggestedIds.size} 家，在②勾選要去的店才會真正加入今日清單`);
+  toast(`已選 ${key}：建議 ${regionSuggestedIds.size} 家，在②勾選要去的店才會真正加入${listWord_()}`);
 }
 
 // 2026-11-19（修#1）：勾選/取消是離散動作（使用者按一下、意圖確定），不是連續輸入，不該
@@ -1151,6 +1151,16 @@ function openStoreDrawer(id) {
 // ══════════════════════════════
 let allPharmaciesCache = null;
 
+// 畫面上寫「今天」的字：現在排的是今天就說「今天」，排別天就說「N號」；清單則是「今日清單」／「N號清單」。
+function dayWord_() {
+  const ds = getPlanDate();
+  return ds === fmtDs(new Date()) ? '今天' : `${parseInt(ds.slice(8, 10), 10)}號`;
+}
+function listWord_() {
+  const ds = getPlanDate();
+  return ds === fmtDs(new Date()) ? '今日清單' : `${parseInt(ds.slice(8, 10), 10)}號清單`;
+}
+
 function renderMiniCal() {
   const root = document.getElementById('mini-cal-root');
   const selectedDs = getPlanDate();
@@ -1170,10 +1180,17 @@ function renderMiniCal() {
   // ③欄標題：選的是今天就叫「今日清單」，選別天就叫「N號清單」（2026-12-29 使用者要求，排明天行程時不會誤以為在排今天）。
   const isToday = selectedDs === todayDs;
   const dayNum = parseInt(selectedDs.slice(8, 10), 10);
-  const label = document.getElementById('step3-label');
-  if (label) label.textContent = isToday ? '今日清單' : `${dayNum}號清單`;
-  const label1 = document.getElementById('step1-label');
-  if (label1) label1.textContent = isToday ? '今天一定要去' : `${dayNum}號一定要去`;
+  const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  setText('step3-label', isToday ? '今日清單' : `${dayNum}號清單`);
+  setText('step1-label', isToday ? '今天一定要去' : `${dayNum}號一定要去`);
+  // 2026-12-29：其餘寫著「今天」的畫面文字也跟著日期變（選別天時不要再說「今天」）。
+  const dw = dayWord_();
+  setText('region-title-label', `${dw}可以跑的區`);
+  setText('btn-confirm-route', `確定${dw}的行程`);
+  setText('map-route-title-label', `${dw}路線`);
+  setText('map-legend-planned-label', `已排進${dw}（錨點／補的站）`);
+  const manualInput = document.getElementById('manual-add-input');
+  if (manualInput) manualInput.placeholder = `搜尋店名加入${dw}（含老爸／新竹／不拜訪的店）`;
   // 不是今天：這幾個地方套細紅框；是今天就全部拿掉。
   ['page-header-date', 'plan-date-input', 'step1-label', 'step3-label'].forEach(id => {
     const el = document.getElementById(id);
@@ -1266,7 +1283,7 @@ function dadReminderHtml(id) {
 
 function renderAnchors() {
   const root = document.getElementById('anchors-root');
-  if (!anchors.length) { root.innerHTML = '<div class="empty-hint">還沒有錨點，先輸入今天一定要去的店</div>'; return; }
+  if (!anchors.length) { root.innerHTML = '<div class="empty-hint">還沒有錨點，先輸入' + dayWord_() + '一定要去的店</div>'; return; }
   root.innerHTML = anchors.map(a => `
     <div class="anchor-card">
       <button class="anchor-remove" title="移除這個錨點" data-action="remove-anchor" data-id="${escapeHtml(a.id)}">✕</button>
@@ -1310,7 +1327,7 @@ async function addAnchor(a) {
   if (viewMode === 'map') renderMap();
   await syncTodayList_();
   await flushTodayPlanSave_(); // 修#1：離散動作立即存檔，不等 2 秒 debounce
-  toast('已加入今天');
+  toast(`已加入${dayWord_()}`);
 }
 
 // 「今天有出貨」（2026-12-03 修正版）：主條件改成訂單主檔「借出日期＝今天（台北時間）」——
@@ -1710,7 +1727,7 @@ function openDadMapInfo_(marker, p) {
     ${followupLine}
     <div class="map-info-actions">
       <button class="map-info-btn" data-action="open-drawer" data-id="${escapeHtml(p.id)}">看檔案</button>
-      <button class="map-info-btn" data-action="pick-manual-add" data-id="${escapeHtml(p.id)}">加入今天</button>
+      <button class="map-info-btn" data-action="pick-manual-add" data-id="${escapeHtml(p.id)}">加入${dayWord_()}</button>
     </div>
   </div>`;
   srMapInfoWindow.setContent(html);
@@ -2096,7 +2113,7 @@ function renderTodayListSummary_() {
 function ruleConflictHtml_(row) {
   if (!row.ruleStatus) return '';
   if (row.ruleStatus.status === '擋住') {
-    return `<div class="tl-rule-conflict">⛔ 規則衝突：${row.ruleStatus.rules.map(escapeHtml).join('；') || '店家規則禁止今天拜訪'}</div>`;
+    return `<div class="tl-rule-conflict">⛔ 規則衝突：${row.ruleStatus.rules.map(escapeHtml).join('；') || `店家規則禁止${dayWord_()}拜訪`}</div>`;
   }
   if (row.ruleStatus.status === '提醒' || row.ruleStatus.status === '自動調整') {
     return `<div class="tl-rule-note">⚠ ${row.ruleStatus.rules.map(escapeHtml).join('；')}</div>`;
@@ -2647,7 +2664,7 @@ async function confirmTodayPlan() {
     dayConfirmed = true;
     todayPlanDirty_ = true; // 確保走 flushTodayPlanSave_ 的單一在途存檔保護，不會跟debounce疊加送出
     await flushTodayPlanSave_();
-    toast('已確定今天的行程');
+    toast(`已確定${dayWord_()}的行程`);
   });
 }
 
@@ -2701,7 +2718,7 @@ async function removeTodayListRow_(id) {
   invalidateRouteIfStopsChanged_();
   recomputeTodayListTimes_(); // 同步執行，結尾已經呼叫過 renderTodayList_()→scheduleTodayPlanSave_()
   await flushTodayPlanSave_(); // 修#1：✕ 是離散動作，立即存檔，不等 2 秒 debounce
-  toast('已從今日清單移除');
+  toast(`已從${listWord_()}移除`);
 }
 
 function toggleTodayPurpose_(id, purpose) {
@@ -3080,7 +3097,7 @@ function showManualOrderChoiceModal_() {
 }
 
 function openGoogleMaps() {
-  if (!todayList.length) { alert('今日清單還沒有任何店家'); return; }
+  if (!todayList.length) { alert(`${listWord_()}還沒有任何店家`); return; }
   const stops = todayList.map(r => r.address || r.name).filter(Boolean);
   if (!stops.length) { alert('清單裡的店都沒有地址/店名可用'); return; }
   const url = `https://www.google.com/maps/dir/${encodeURIComponent(ORIGIN_ADDR)}/${stops.map(s => encodeURIComponent(s)).join('/')}/${encodeURIComponent(DEST_ADDR)}`;
