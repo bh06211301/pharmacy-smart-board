@@ -342,6 +342,19 @@
   .sr-modal-actions .ghost { background: var(--sr-bg); border: 1px solid var(--sr-ink); color: var(--sr-ink); }
   .sr-modal-actions .ghost:hover { background: var(--sr-bg-subtle); }
 
+  /* ---------- 新增客戶面板（2026-12-31，老爸還沒建檔的客戶直接在 planner 建） ---------- */
+  .nc-add-btn { margin-top: var(--sr-space-4); width: 100%; height: var(--sr-btn-h); border: 1px dashed var(--sr-line); border-radius: var(--sr-radius-md); background: var(--sr-bg); color: var(--sr-ink); font-family: var(--sr-font); font-size: var(--sr-text-sm); cursor: pointer; }
+  .nc-add-btn:hover { background: var(--sr-bg-subtle); }
+  .nc-modal { max-height: 90vh; overflow-y: auto; }
+  .nc-field { display: block; width: 100%; height: var(--sr-input-h); border: 1px solid var(--sr-line); border-radius: var(--sr-radius-md); padding: 0 var(--sr-space-5); font-size: var(--sr-text-sm); font-family: var(--sr-font); box-sizing: border-box; margin-top: var(--sr-space-3); }
+  .nc-row { display: flex; gap: var(--sr-space-3); }
+  .nc-row .nc-field { flex: 1; min-width: 0; }
+  .nc-owner { display: flex; align-items: center; gap: var(--sr-space-3); margin-top: var(--sr-space-4); font-size: var(--sr-text-sm); }
+  .nc-msg { margin-top: var(--sr-space-4); padding: var(--sr-space-4); border-radius: var(--sr-radius-md); background: var(--sr-bg-subtle); font-size: var(--sr-text-sm); }
+  .nc-msg.error { border: 1px solid var(--sr-danger); color: var(--sr-danger); background: var(--sr-bg); }
+  .nc-cand { padding: var(--sr-space-3) var(--sr-space-4); border: 1px solid var(--sr-line); border-radius: var(--sr-radius-md); margin-top: var(--sr-space-3); cursor: pointer; font-size: var(--sr-text-sm); }
+  .nc-cand:hover { background: var(--sr-bg-subtle); }
+
   /* ---------- 地圖（A9，DESIGN.md 2.16） ---------- */
   #map-view { display: none; position: relative; }
   #sr-map { width: 100%; height: 70vh; min-height: 480px; }
@@ -425,6 +438,7 @@
       <div class="manual-add-block">
         <input type="text" id="manual-add-input" class="manual-add-input" placeholder="搜尋店名加入今天（含老爸／新竹／不拜訪的店）" autocomplete="off">
         <div id="manual-add-results" class="manual-add-results"></div>
+        <button type="button" class="nc-add-btn" id="nc-open-btn" data-action="nc-open">＋ 新增客戶（還沒建檔的店）</button>
       </div>
       <!-- 2026-11-19 使用者要求：移到①下面，原本在①上面 -->
       <div class="region-overview">
@@ -712,6 +726,8 @@ document.body.addEventListener('click', (e) => {
   } else if (action === 'ship-today-mail') {
     const g = computeShipTodayGroups_().main.find(x => x.storeId === id);
     if (g) markShipTodayMailed_(t, g.orders.map(o => o.orderNo).filter(no => !shipTodayMailedLocally.has(no)), g.storeName);
+  } else if (action === 'nc-open') {
+    openNewCustomerModal_(t.dataset.name || document.getElementById('manual-add-input').value.trim());
   } else if (action === 'pick-manual-add') {
     const p = (allPharmaciesCache || []).find(x => x.id === id);
     if (p) withBusy(t, '加入中…', () => pickManualAdd(p));
@@ -1472,7 +1488,7 @@ async function onManualAddInput() {
   if (!q) { resultsEl.innerHTML = ''; return; }
   const list = await loadAllPharmacies();
   const matched = list.filter(p => p.name.includes(q) || p.id.includes(q)).slice(0, 15);
-  if (!matched.length) { resultsEl.innerHTML = '<div class="empty-hint">找不到符合的店</div>'; return; }
+  if (!matched.length) { resultsEl.innerHTML = '<div class="empty-hint">找不到符合的店</div><button type="button" class="nc-add-btn" data-action="nc-open" data-name="' + escapeHtml(q) + '">＋ 用「' + escapeHtml(q) + '」新增客戶</button>'; return; }
   resultsEl.innerHTML = matched.map(p => {
     const reason = excludeReasonOf(p);
     return `<div class="manual-add-result-row" data-action="pick-manual-add" data-id="${escapeHtml(p.id)}">
@@ -1485,6 +1501,129 @@ async function pickManualAdd(p) {
   await addAnchor({ id: p.id, name: p.name, source: '送貨', item: '手動加入', deadline: null });
   document.getElementById('manual-add-input').value = '';
   document.getElementById('manual-add-results').innerHTML = '';
+}
+
+// ══════════════════════════════
+// 新增客戶面板（2026-12-31）：老爸有些客戶還沒建檔，直接在 planner 建，不用回 AppSheet。
+// 後端重用外勤模式已經在跑的 POST /api/customers/create（重複比對、篩選分頁導向、requestId 冪等
+// 都在 worker／GAS 那邊，這裡只是畫面），所以不改 Worker／GAS。建檔來源記成「外勤新增」。
+// requestId 第一次送出時產生，失敗重試或「不是，仍然新建」沿用同一個，建立成功／重開面板才換新。
+// ?test=1 只印 console、不送出，不會寫正式客戶表。
+// ══════════════════════════════
+let ncRequestId_ = null;
+let ncSubmitting_ = false;
+function ncGenRequestId_() {
+  return 'planner-create-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+}
+function closeNewCustomerModal_() {
+  document.getElementById('nc-overlay')?.remove();
+}
+function openNewCustomerModal_(prefillName) {
+  closeNewCustomerModal_();
+  ncRequestId_ = null;
+  const ov = document.createElement('div');
+  ov.className = 'sr-modal-overlay';
+  ov.id = 'nc-overlay';
+  ov.innerHTML = `
+    <div class="sr-modal nc-modal" role="dialog" aria-label="新增客戶">
+      <div class="sr-modal-title">＋ 新增客戶${TEST_MODE ? '（測試模式：不會送出）' : ''}</div>
+      <div id="nc-form">
+        <input class="nc-field" id="nc-name" placeholder="店名（必填）" autocomplete="off">
+        <input class="nc-field" id="nc-addr" placeholder="地址（必填）" autocomplete="off">
+        <input class="nc-field" id="nc-tel" placeholder="電話（選填）" autocomplete="off">
+        <div class="nc-row">
+          <input class="nc-field" id="nc-kt" placeholder="職稱（選填，例如：藥師）" autocomplete="off">
+          <input class="nc-field" id="nc-kn" placeholder="姓名（選填）" autocomplete="off">
+        </div>
+        <label class="nc-owner"><input type="checkbox" id="nc-dad"> 這是老爸的店</label>
+        <div id="nc-dup" hidden></div>
+        <div id="nc-err" class="nc-msg error" hidden></div>
+        <div class="sr-modal-actions">
+          <button type="button" class="primary" id="nc-submit">建立客戶</button>
+          <button type="button" class="ghost" id="nc-cancel">取消</button>
+        </div>
+      </div>
+      <div id="nc-done" hidden></div>
+    </div>`;
+  document.body.appendChild(ov);
+  document.getElementById('nc-name').value = prefillName || '';
+  document.getElementById('nc-submit').addEventListener('click', () => submitNewCustomer_(false));
+  document.getElementById('nc-cancel').addEventListener('click', closeNewCustomerModal_);
+  ov.addEventListener('mousedown', (e) => { if (e.target === ov) closeNewCustomerModal_(); });
+  document.getElementById(prefillName ? 'nc-addr' : 'nc-name').focus();
+}
+function renderNewCustomerDuplicate_(data) {
+  const box = document.getElementById('nc-dup');
+  box.hidden = false;
+  const msg = escapeHtml(data.error || (data.inScreening ? '這家已在新店開發裡' : '找到可能相似的既有客戶'));
+  if (data.inScreening) {
+    box.innerHTML = `<div class="nc-msg">${msg}<br><a href="funnel.html" target="_blank">前往漏斗頁處理</a>（這裡不提供重複新建，避免兩邊資料不同步）</div>`;
+    return;
+  }
+  const cands = data.candidates || [];
+  box.innerHTML = `<div class="nc-msg">${msg}。如果是其中一家，點它就直接加入${escapeHtml(dayWord_())}；都不是再按「不是，仍然新建」。</div>` +
+    cands.map(c => `<div class="nc-cand" data-nc-cand="${escapeHtml(c.id)}">${escapeHtml(c.id)}　${escapeHtml(c.name)}<div style="color:var(--sr-ink-3)">${escapeHtml(c.address || '—')}</div></div>`).join('') +
+    `<div class="sr-modal-actions"><button type="button" class="ghost" id="nc-not-dup">不是，仍然新建</button></div>`;
+  box.querySelectorAll('[data-nc-cand]').forEach(el => el.addEventListener('click', async () => {
+    const id = el.dataset.ncCand;
+    const c = cands.find(x => x.id === id);
+    closeNewCustomerModal_();
+    await addAnchor({ id, name: c ? c.name : id, source: '送貨', item: '手動加入', deadline: null });
+  }));
+  document.getElementById('nc-not-dup').addEventListener('click', () => submitNewCustomer_(true));
+}
+async function submitNewCustomer_(overrideDuplicate) {
+  if (ncSubmitting_) return;
+  const val = (id) => document.getElementById(id).value.trim();
+  const name = val('nc-name'), addr = val('nc-addr');
+  const errEl = document.getElementById('nc-err');
+  errEl.hidden = true;
+  if (!name) { errEl.textContent = '店名必填'; errEl.hidden = false; return; }
+  if (!addr) { errEl.textContent = '地址必填'; errEl.hidden = false; return; }
+  const owner = document.getElementById('nc-dad').checked ? '老爸' : '我';
+  if (!overrideDuplicate && !window.confirm(`將在客戶資料表建立新客戶：${name}／${addr}／${owner}。這會新增一筆正式客戶資料，要繼續嗎？`)) return;
+  if (!ncRequestId_) ncRequestId_ = ncGenRequestId_();
+  const payload = { requestId: ncRequestId_, name, addr, tel: val('nc-tel'), keyManTitle: val('nc-kt'), keyManName: val('nc-kn'), owner, lat: null, lng: null };
+  if (overrideDuplicate) payload.overrideDuplicate = true;
+  if (TEST_MODE) { console.log('[測試模式] 新增客戶未送出', payload); toast('測試模式未送出'); return; }
+
+  ncSubmitting_ = true;
+  const btn = document.getElementById('nc-submit');
+  btn.disabled = true; btn.textContent = '建立中…';
+  document.getElementById('nc-dup').hidden = true;
+  try {
+    const resp = await fetch(WORKER + '/api/customers/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 409) { renderNewCustomerDuplicate_(data); return; }
+    if (!resp.ok || !data.success) throw new Error(data.error || ('HTTP ' + resp.status));
+    // 建立成功：重抓客戶清單（fresh=1）讓新代號馬上搜得到；重抓失敗不算建立失敗，塞一筆暫時資料。
+    try { const d = await get('/pharmacies?fresh=1'); allPharmaciesCache = d.pharmacies || []; }
+    catch (e) {
+      allPharmaciesCache = (allPharmaciesCache || []).concat([{ id: data.customerId, name, address: addr, owner }]);
+    }
+    ncRequestId_ = null;
+    const id = data.customerId;
+    document.getElementById('nc-form').hidden = true;
+    const done = document.getElementById('nc-done');
+    done.hidden = false;
+    done.innerHTML = `<div class="nc-msg">已建立客戶：<b>${escapeHtml(name)}</b>（代號 ${escapeHtml(id)}）</div>
+      <div class="sr-modal-actions">
+        <button type="button" class="primary" id="nc-add-today">加入${escapeHtml(dayWord_())}一定要去</button>
+        <button type="button" class="ghost" id="nc-close">只建檔，先不加入</button>
+      </div>`;
+    document.getElementById('nc-close').addEventListener('click', closeNewCustomerModal_);
+    document.getElementById('nc-add-today').addEventListener('click', (ev) => withBusy(ev.currentTarget, '加入中…', async () => {
+      await addAnchor({ id, name, source: '送貨', item: '手動加入', deadline: null });
+      closeNewCustomerModal_();
+    }));
+  } catch (e) {
+    errEl.textContent = '建立失敗：' + e.message + '（可以重試，不會重複建立）';
+    errEl.hidden = false;
+  } finally {
+    ncSubmitting_ = false;
+    const b = document.getElementById('nc-submit');
+    if (b) { b.disabled = false; b.textContent = '建立客戶'; }
+  }
 }
 
 // ══════════════════════════════
