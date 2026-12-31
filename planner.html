@@ -363,7 +363,7 @@
     display: flex; flex-direction: column; gap: var(--sr-space-2); font-size: var(--sr-text-xs); color: var(--sr-ink-2);
   }
   .map-legend-row { display: flex; align-items: center; gap: var(--sr-space-3); }
-  .map-legend-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+  .map-legend-dot { width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0; border: 2px solid var(--sr-ink); box-sizing: border-box; } /* 圖例跟地圖上的標記一樣有深色描邊 */
   .map-legend-dot.hollow { background: var(--sr-bg); border: 2px solid var(--sr-ink); box-sizing: border-box; }
   /* 2026-11-24：星星形狀＝有未完成待追蹤，顏色用中性灰（--sr-ink-3），跟地圖上 marker 本身
      依分級/狀態決定的顏色分開——這裡只是示範「形狀」，不是新增一種顏色圖例。 */
@@ -1697,7 +1697,7 @@ function dadMarkerSvg_(hasFollowup, grayFill, darkFill) {
     ? `<path d="${DAD_MARKER_STAR_PATH_}" fill="${darkFill}" stroke="#fff" stroke-width="1"/>`
     : '';
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">`
-    + `<circle cx="32" cy="32" r="29" fill="${grayFill}" stroke="#fff" stroke-width="3"/>`
+    + `<circle cx="32" cy="32" r="29" fill="${grayFill}" stroke="${darkFill}" stroke-width="4"/>`
     + `<line x1="8" y1="30" x2="2" y2="25" stroke="${darkFill}" stroke-width="4" stroke-linecap="round"/>`
     + `<line x1="56" y1="30" x2="62" y2="25" stroke="${darkFill}" stroke-width="4" stroke-linecap="round"/>`
     + `<ellipse cx="20" cy="33" rx="12" ry="9" fill="${darkFill}"/>`
@@ -3186,13 +3186,23 @@ function openMapInfo(marker, data) {
   srMapInfoWindow.open({ map: srMap, anchor: marker });
 }
 
+// 2026-12-31：底圖壓成低飽和（綠地、黃橘道路都變灰），標記的顏色才不會跟底圖混在一起。
+// 全域 saturation 先壓低，再把水域留一點藍灰、隱藏商家名稱標籤（原本就有）。
+const MAP_BASE_STYLES_ = [
+  { stylers: [{ saturation: -80 }, { lightness: 8 }] },
+  { featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'water', elementType: 'geometry', stylers: [{ saturation: -30 }, { lightness: 5 }] },
+];
+// ③ 候選店小標記的基本大小（原本 7＝約 14px，太小容易漏看；9＝約 18px）。
+const MAP_CANDIDATE_BASE_SCALE_ = 9;
+
 async function renderMap() {
   await Promise.all([loadGoogleMapsSdk(), loadAllPharmacies()]);
   if (!srMap) {
     srMap = new google.maps.Map(document.getElementById('sr-map'), {
       center: { lat: 25.065, lng: 121.658 }, zoom: 11,
       mapTypeControl: false, streetViewControl: false,
-      styles: [{ featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] }],
+      styles: MAP_BASE_STYLES_,
     });
     srMapInfoWindow = new google.maps.InfoWindow();
   }
@@ -3270,8 +3280,8 @@ async function renderMap() {
     if (!loc?.lat || !loc?.lng) return;
     const isNewStore = item.type === 'new-store';
     const icon = isNewStore
-      ? { ...markerIconPathAndScale_(item.id, 7, FOLLOWUP_STAR_SCALE_UP_SMALL_), fillColor: cssVar('--sr-bg'), fillOpacity: 1, strokeColor: cssVar('--sr-ink'), strokeWeight: 2 }
-      : { ...markerIconPathAndScale_(item.id, 7, FOLLOWUP_STAR_SCALE_UP_SMALL_), fillColor: cssVar(ratioColorVar(ratioTierOf(item.ratio))), fillOpacity: 1, strokeColor: '#fff', strokeWeight: 1 };
+      ? { ...markerIconPathAndScale_(item.id, MAP_CANDIDATE_BASE_SCALE_, FOLLOWUP_STAR_SCALE_UP_SMALL_), fillColor: cssVar('--sr-bg'), fillOpacity: 1, strokeColor: cssVar('--sr-ink'), strokeWeight: 2.5 }
+      : { ...markerIconPathAndScale_(item.id, MAP_CANDIDATE_BASE_SCALE_, FOLLOWUP_STAR_SCALE_UP_SMALL_), fillColor: cssVar(ratioColorVar(ratioTierOf(item.ratio))), fillOpacity: 1, strokeColor: cssVar('--sr-ink'), strokeWeight: 1.5 };
     const marker = new google.maps.Marker({ position: { lat: loc.lat, lng: loc.lng }, map: srMap, title: item.name, icon, zIndex: 10 });
     marker.addListener('click', () => openMapInfo(marker, { id: item.id, name: item.name, kind: 'candidate', item }));
     srMapMarkers.push(marker);
